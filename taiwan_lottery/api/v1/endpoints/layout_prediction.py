@@ -1,23 +1,30 @@
 """Local layout workflow using the existing async SQLAlchemy session."""
+from datetime import datetime, timezone
 import hashlib
 import json
 from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from taiwan_lottery.api.deps import get_db
 from taiwan_lottery.db.models.layout import LayoutHistory, LayoutRun
-from taiwan_lottery.ml.layout.schema import PredictionRequest, HistoryRequest, EvaluationRequest, Resolution
+from taiwan_lottery.ml.layout.schema import PredictionRequest, HistoryRequest, Resolution
+from taiwan_lottery.ml.layout.live_schema import LivePredictionRequest, EvidenceEvaluationRequest
 from taiwan_lottery.ml.layout.registry import CLASSES
 from taiwan_lottery.ml.layout.predictor import predict
-from taiwan_lottery.ml.layout.backtesting import evaluate, metrics
+from taiwan_lottery.ml.layout.assignment import ranking
+from taiwan_lottery.ml.layout.calibration import Observation, probability_evidence
+from taiwan_lottery.ml.layout.manufacturing_prior import prior_for_board
+from taiwan_lottery.ml.layout.backtesting import metrics
+from taiwan_lottery.ml.layout.evidence_evaluation import evaluate_evidence
 from taiwan_lottery.ml.layout.ocr import recognize
 
 router = APIRouter()
 # Serialize CPU training/RNG scopes inside each application process.
 _compute_lock = Lock()
+PROBABILITY_POLICY_VERSION = "layout-probability-v1"
 
 
 def compute(fn, *args):
@@ -74,27 +81,101 @@ async def add_history(body: HistoryRequest, db: AsyncSession=Depends(get_db)):
     return {"id":record.id,"status":"confirmed"}
 
 
+async def real_observations(db, board):
+    if not board.physical_board_id:
+        return []
+    # Select the first forecast for each physical board before filtering by
+    # reveal fraction or outcome. Its later re-uploads cannot become holdouts.
+    first_runs = select(
+        LayoutRun.id,
+        func.row_number().over(partition_by=LayoutRun.physical_board_id,
+                               order_by=(LayoutRun.frozen_at, LayoutRun.id)).label("board_order"),
+    ).where(
+        LayoutRun.kind == "prediction",
+        LayoutRun.physical_board_id.is_not(None),
+        LayoutRun.physical_board_id != board.physical_board_id,
+    ).subquery()
+    rows = (await db.execute(select(
+        LayoutRun.result["calibration_input"],
+        LayoutRun.outcome["actual"],
+        LayoutRun.frozen_at,
+        LayoutRun.resolved_at,
+    ).join(first_runs, first_runs.c.id == LayoutRun.id).where(
+        first_runs.c.board_order == 1,
+        LayoutRun.resolved_at.is_not(None),
+        LayoutRun.rows == board.rows, LayoutRun.cols == board.cols,
+        LayoutRun.request["manufacturing_source_key"].as_string() == board.manufacturing_source_key,
+        LayoutRun.result["probability_policy_version"].as_string() == PROBABILITY_POLICY_VERSION,
+        LayoutRun.request["unknown_count"].as_integer() == len(board.unknown),
+    ).order_by(LayoutRun.frozen_at.desc(), LayoutRun.id.desc()).limit(500))).all()
+    return [Observation(tuple(inputs["scores"]), inputs["positions"].index(actual), frozen, resolved)
+            for inputs, actual, frozen, resolved in reversed(rows)]
+
+
+def live_prediction(board, history, votes, observations):
+    result = predict(board, history, votes, votes)
+    if result["status"] == "ready":
+        manufacturing = prior_for_board(board, board.manufacturing_source_key)
+        result.update(probability_evidence(result["consensus"]["score_matrix"], observations, manufacturing))
+        target_index = board.missing.index(board.target)
+        target_row = result["probability_matrix"][target_index]
+        probabilities = {(cell["row"], cell["col"]): p for cell, p in zip(result["cell_order"], target_row)}
+        for candidate in result["consensus"]["ranking"]:
+            candidate["probability"] = probabilities[candidate["row"], candidate["col"]]
+        status = result["probability_status"]
+        if status == "calibrated_estimate" or result["alpha"] > 0:
+            raw_scores = {(c["row"], c["col"]): c["score"] for c in result["consensus"]["ranking"]}
+            target_ranking = [
+                {**c, "probability": c["score"], "score": raw_scores[c["row"], c["col"]]}
+                for c in ranking(board, target_row)
+            ]
+        else:
+            target_ranking = result["consensus"]["ranking"]
+        top = target_ranking[0]
+        assigned = result["consensus"]["target_assignment"]
+        result["target_prediction"] = {
+            "top1": top, "top3": target_ranking[:3], "top5": target_ranking[:5],
+            "ranking_basis": "validated_distribution" if status == "calibrated_estimate" or result["alpha"] > 0
+            else "relative_score",
+            "assignment_disagrees_with_top1": (assigned["row"], assigned["col"]) != (top["row"], top["col"]),
+        }
+        result["probability_policy_version"] = PROBABILITY_POLICY_VERSION
+        result["calibration_input"] = {"scores": result["raw_score_matrix"][target_index],
+                                       "positions": result["cell_order"]}
+        result["board_summary"] = {"rows": board.rows, "cols": board.cols, "total_cells": len(board.cells),
+                                   "opened": len(board.cells)-len(board.unknown), "unknown": len(board.unknown)}
+    return result
+
+
 @router.post("/predict")
 @router.post("/discuss")
-async def discussion(body: PredictionRequest, db: AsyncSession=Depends(get_db)):
+async def discussion(body: LivePredictionRequest, db: AsyncSession=Depends(get_db)):
+    frozen_at = datetime.now(timezone.utc)
     history = await corpus(db,body.rows,body.cols)
+    visible = [(i, value) for i, value in enumerate(body.cells) if value is not None]
+    # A known matching complete board could disclose the current answer
+    # even when the client omitted or changed its physical-board identifier.
+    history = [h for h in history if h.source != body.physical_board_id
+               and not (visible and all(h.cells[i] == value for i, value in visible))]
     ids = [h.id for h in history]
     votes = await prior_evaluation(db,body.rows,body.cols,ids)
-    result = await run_in_threadpool(compute,predict,body,[h.cells for h in history],votes,votes)
-    record = LayoutRun(kind="prediction",rows=body.rows,cols=body.cols,
-        request={**body.model_dump(),"history_ids":ids},result=result)
+    observations = [r for r in await real_observations(db, body) if r.resolved_at < frozen_at]
+    result = await run_in_threadpool(compute,live_prediction,body,[h.cells for h in history],votes,observations)
+    record = LayoutRun(kind="prediction",rows=body.rows,cols=body.cols, physical_board_id=body.physical_board_id,
+        frozen_at=frozen_at, request={**body.model_dump(),"history_ids":ids,"unknown_count":len(body.unknown)},result=result)
     db.add(record)
     await db.flush()
     return {"run_id":record.id,**result}
 
 
 @router.post("/evaluation")
-async def run_evaluation(body: EvaluationRequest, db: AsyncSession=Depends(get_db)):
+async def run_evaluation(body: EvidenceEvaluationRequest, db: AsyncSession=Depends(get_db)):
     history = await corpus(db,body.rows,body.cols)
     if body.rows*body.cols>400:
         raise HTTPException(422,"At most 400 cells")
-    result = await run_in_threadpool(compute,evaluate,[h.cells for h in history],
-        body.rows,body.cols,body.seed,body.revealed_fraction,body.max_folds)
+    result = await run_in_threadpool(compute,evaluate_evidence,[h.cells for h in history],
+        body.rows,body.cols,body.seed,body.revealed_fraction,body.max_folds,
+        lambda board: prior_for_board(board, body.manufacturing_source_key))
     record = LayoutRun(kind="evaluation",rows=body.rows,cols=body.cols,
         request={**body.model_dump(),"history_ids":[h.id for h in history]},result=result)
     db.add(record)
@@ -139,13 +220,16 @@ async def resolve(run_id: int, body: Resolution, db: AsyncSession=Depends(get_db
                          "hit":bool(after["top1"])})
     record.outcome = {"actual":body.model_dump(),"votes":outcomes,
         "consensus":metrics(record.result["consensus"]["ranking"],actual)}
+    record.resolved_at = datetime.now(timezone.utc)
     return record.outcome
 
 
 @router.post("/recognize")
-async def image_recognition(file: UploadFile=File(...), rows: int=Form(...),
-                            cols: int=Form(...), corners: str | None=Form(None), retain: bool=Form(False)):
-    if rows<1 or cols<1 or rows>100 or cols>100 or rows*cols>400:
+async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
+                            cols: int | None=Form(None), corners: str | None=Form(None), retain: bool=Form(False)):
+    if (rows is not None or cols is not None) and (
+        rows is None or cols is None or not (1 <= rows <= 100 and 1 <= cols <= 100 and rows*cols <= 400)
+    ):
         raise HTTPException(422,"Invalid dimensions")
     data = await file.read(8*1024*1024+1)
     if len(data)>8*1024*1024:

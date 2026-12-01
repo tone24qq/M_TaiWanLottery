@@ -2,9 +2,10 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 import pytest
-from taiwan_lottery.ml.layout.blind.manufacturing import METHODS,code_hashes
+from taiwan_lottery.ml.layout.blind.manufacturing import METHODS
 
 ROOT=os.getenv('LAYOUT_MANUFACTURING_RUN')
 pytestmark=pytest.mark.skipif(not ROOT,reason='private manufacturing run artifacts not supplied')
@@ -14,7 +15,19 @@ def test_complete_fresh_manufacturing_holdout_and_seals():
     root=Path(ROOT)
     report=json.loads((root/'manufacturing_baseline.json').read_text())
     lock=json.loads((root/'protocol_lock.json').read_text())
-    assert lock['locked_code_hashes']==code_hashes()
+    # The published 2026-11-07 run stays pinned to the exact historical
+    # sources. New feature modules cannot retroactively change its manifest.
+    published = '86024547680fcb588d3555bfade02bc7f312fd62'
+    repo = Path(__file__).resolve().parents[1]
+    manifest = json.loads(subprocess.check_output([
+        'git', 'show', f'{published}:docs/layout-manufacturing-blind/protocol_lock.json'
+    ], cwd=repo))
+    assert lock['locked_code_hashes'] == manifest['locked_code_hashes']
+    for name, digest in manifest['locked_code_hashes'].items():
+        original = subprocess.check_output([
+            'git', 'show', f'{published}:taiwan_lottery/ml/layout/{name}'
+        ], cwd=repo)
+        assert hashlib.sha256(original).hexdigest() == digest
     assert report['total_prediction_trials']==20000
     assert report['total_distinct_manufacturing_boards']==2045
     assert not report['runtime_models_or_weights_changed']
