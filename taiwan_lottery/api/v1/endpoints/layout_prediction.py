@@ -84,7 +84,7 @@ async def add_history(body: HistoryRequest, db: AsyncSession=Depends(get_db)):
 
 
 async def real_observations(db, board):
-    if board.personal_test or not board.physical_board_id:
+    if not board.physical_board_id:
         return []
     # Select the first forecast for each physical board before filtering by
     # reveal fraction or outcome. Its later re-uploads cannot become holdouts.

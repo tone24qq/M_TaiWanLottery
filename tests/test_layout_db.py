@@ -66,7 +66,7 @@ async def _scenario():
                     personal = await c.post("/api/v1/layout/predict",
                         json={**prediction_request("personal-board"),"personal_test":True})
                     assert personal.status_code == 200, personal.text
-                    assert personal.json()["real_oos_samples"] == 0
+                    assert personal.json()["real_oos_samples"] == 1
                     personal_run = personal.json()["run_id"]
                     result = await c.post(f"/api/v1/layout/runs/{personal_run}/resolve",json={"row":1,"col":3})
                     assert result.status_code == 200, result.text
