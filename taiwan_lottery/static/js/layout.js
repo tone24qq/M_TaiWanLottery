@@ -122,7 +122,7 @@
     el('dimensionControls').open=true;
     build(result.cells);ocrResult=result;renderOCR();
     result.proposals.forEach((p,index)=>el('grid').children[index].classList.toggle('bg-warning-subtle',p.disputed));
-    el('ocrStatus').textContent='已辨識 '+result.rows+' × '+result.cols+'。請核對黃色爭議格。';
+    el('ocrStatus').textContent='已辨識 '+result.rows+' × '+result.cols+'。請核對黃色爭議格；空白格須確認未刮。';
   }
   action('recognize',recognize);
   action('predict',async()=>{
@@ -131,6 +131,14 @@
     if (new Set(values).size!==values.length || values.some(value=>!Number.isInteger(value) || value<1 || value>b.cells.length)) {
       throw Error('請校正重複的數字或 1～N 以外的值');
     }
+    const unresolved = ocrResult?.proposals.find((p, index) =>
+      b.cells[index] === null && (p.manualState || p.state) !== 'UNOPENED'
+    );
+    if (unresolved) throw Error(coordinate(unresolved)+' 請填入已刮數字，或確認該格未刮。');
+    const conflicting = ocrResult?.proposals.find((p, index) =>
+      p.manualState === 'UNOPENED' && b.cells[index] !== null
+    );
+    if (conflicting) throw Error(coordinate(conflicting)+' 已確認未刮，請清除數字或修正狀態。');
     const r=await api('/predict',{...b,target:Number(el('target').value),
       physical_board_id:el('physicalBoardId').value.trim() || el('ocrSourceBoard').value.trim() || null,
       manufacturing_source_key:el('manufacturingSource').value.trim() || null});

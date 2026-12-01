@@ -13,7 +13,7 @@ def test_photo_first_mobile_flow(width):
     if not url:
         pytest.skip("requires local server and Chromium")
     import cv2
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     _, image = cv2.imencode(".png", grid_image(5, 8, perspective=True))
     with sync_playwright() as driver:
@@ -27,6 +27,29 @@ def test_photo_first_mobile_flow(width):
         for field in page.locator("#grid input").all():
             if field.input_value():
                 field.fill("")
+        page.locator("#disputedOnly").uncheck()
+        first_state = page.locator("#ocrCells select").first
+        first_state.select_option("OPENED")
+        page.locator("#confirmed").check()
+        page.locator("#target").fill("2")
+        page.locator("#predict").click()
+        expect(page.locator("#status")).to_contain_text("R1C1 請填入已刮數字")
+        expect(page.locator("#result")).to_be_hidden()
+
+        first_state.select_option("UNCERTAIN")
+        page.locator("#confirmed").check()
+        page.locator("#predict").click()
+        expect(page.locator("#status")).to_contain_text("R1C1 請填入已刮數字")
+
+        for state in page.locator("#ocrCells select").all():
+            if state.input_value() != "UNOPENED":
+                state.select_option("UNOPENED")
+        first = page.locator("#grid input").first
+        first.fill("1")
+        page.locator("#confirmed").check()
+        page.locator("#predict").click()
+        expect(page.locator("#status")).to_contain_text("R1C1 已確認未刮")
+        first.fill("")
         page.locator("#confirmed").check()
         page.locator("#target").fill("2")
         page.locator("#predict").click()
