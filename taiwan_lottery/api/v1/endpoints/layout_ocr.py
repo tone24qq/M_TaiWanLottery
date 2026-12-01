@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from taiwan_lottery.api.deps import get_db
+from taiwan_lottery.config import settings
+from taiwan_lottery.ml.layout.ollama_vision import model_status as ollama_status
 from taiwan_lottery.db.models.layout_digit import LayoutDigitSample
 from taiwan_lottery.ml.layout.vision.registry import engines, model_root
 from taiwan_lottery.ml.layout.vision.service import storage_root
@@ -50,6 +52,8 @@ async def samples(db):
 
 @router.get("/ocr/models")
 async def model_status():
+    if settings.LAYOUT_OCR_BACKEND == "ollama":
+        return [await ollama_status()]
     return await run_in_threadpool(compute,lambda:[e.metadata() for e in engines()])
 
 
@@ -81,7 +85,7 @@ async def corrections(body:Corrections,tasks:BackgroundTasks,db:AsyncSession=Dep
     data=await samples(db)
     count=sum(s["label"] is not None for s in data)
     job_id=None
-    if body.auto_train and count>=500 and count//500>(count-len(labels))//500:
+    if settings.LAYOUT_OCR_BACKEND == "legacy" and body.auto_train and count>=500 and count//500>(count-len(labels))//500:
         job_id=str(uuid4())
         tasks.add_task(run_in_threadpool,compute,train,data,job_id)
     return {"saved":len(body.cells),"labelled_cells":count,"stage":stage(data),"training_job":job_id}
@@ -96,6 +100,8 @@ async def dataset_status(db:AsyncSession=Depends(get_db)):
 
 @router.post("/ocr/benchmark")
 async def run_benchmark(db:AsyncSession=Depends(get_db)):
+    if settings.LAYOUT_OCR_BACKEND != "legacy":
+        raise HTTPException(409, "備用 OCR 已停用。需要時請設定 LAYOUT_OCR_BACKEND=legacy 後重啟。")
     data=await samples(db)
     report=await run_in_threadpool(compute,benchmark,data)
     root=model_root();root.mkdir(parents=True,exist_ok=True)
@@ -110,6 +116,8 @@ async def run_benchmark(db:AsyncSession=Depends(get_db)):
 
 @router.post("/ocr/digit/train")
 async def train_digit(tasks:BackgroundTasks,db:AsyncSession=Depends(get_db)):
+    if settings.LAYOUT_OCR_BACKEND != "legacy":
+        raise HTTPException(409, "備用 OCR 已停用。需要時請設定 LAYOUT_OCR_BACKEND=legacy 後重啟。")
     data=await samples(db)
     if stage(data)=="not_ready":
         return {"status":"not_ready","reason":"requires_500_real_corrected_cells"}

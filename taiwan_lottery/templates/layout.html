@@ -1,30 +1,32 @@
 {% extends "base.html" %}
-{% block title %}圖片表格・AI 討論{% endblock %}
+{% block title %}AI 數字盤面分析系統{% endblock %}
 {% block content %}
-<h1 class="h3">圖片表格・AI 討論</h1>
-<p class="text-muted">上傳照片後核對爭議格，再輸入想找的數字。</p>
+<h1 class="h3">AI 數字盤面分析系統</h1>
+<p id="modelStatus" class="text-body-secondary" role="status">正在檢查本機辨識模型…</p>
 <div class="card card-body mb-3">
   <label>表格照片
     <input id="photo" type="file" accept="image/jpeg,image/png" class="form-control"></label>
-  <details class="mt-2" id="dimensionControls">
-    <summary>自動偵測尺寸，可人工修改</summary>
-    <div class="row g-2 mt-1">
-      <label class="col-6">列<input id="rows" type="number" min="1" max="100" class="form-control"></label>
-      <label class="col-6">欄<input id="cols" type="number" min="1" max="100" class="form-control"></label>
-      <label class="col-12"><input id="manualDimensions" type="checkbox"> 使用手動尺寸</label>
-      <div class="col-12"><button id="create" class="btn btn-secondary">手動建立表格</button></div>
+  <div class="mt-2" id="dimensionControls">
+    <div class="row g-2 mt-1 align-items-end">
+      <label class="col-6 col-md-2">列<input id="rows" type="number" min="1" max="100" class="form-control"></label>
+      <label class="col-6 col-md-2">欄<input id="cols" type="number" min="1" max="100" class="form-control"></label>
+      <label class="col-12 col-md-auto"><input id="manualDimensions" type="checkbox"> 使用手動尺寸</label>
+      <div class="col-12 col-md-auto"><button id="create" class="btn btn-secondary">手動建立表格</button></div>
     </div>
     <div id="dimensionCandidates" class="d-flex flex-wrap gap-2 mt-2"></div>
-  </details>
+  </div>
+  <details class="mt-2"><summary>照片預覽與備用 OCR 選項</summary>
   <canvas id="photoCanvas" class="mt-2" style="max-width:100%;touch-action:manipulation" hidden></canvas>
   <div class="d-flex flex-wrap gap-2 mt-2"><button id="resetCorners" class="btn btn-sm btn-outline-secondary">清除角點</button>
-    <button id="recognize" class="btn btn-outline-primary">重新辨識照片</button></div>
+    </div>
   <label class="form-check mt-2"><input id="retainOCR" class="form-check-input" type="checkbox">
     <span class="form-check-label">保留本次格子圖片供人工校正與本機訓練（不存 Git）</span></label>
-  <p id="ocrStatus" class="small mt-2">如需修正表格位置，可在照片點選四個外角。</p>
+  </details>
+  <div class="mt-2"><button id="recognize" class="btn btn-primary">AI 一鍵辨識</button></div>
+  <p id="ocrStatus" role="status" class="small mt-2 mb-0"></p>
 </div>
-<section id="ocrReview" hidden class="mb-3">
-<h2 class="h5">辨識校正</h2><p id="ocrPerformance" class="small"></p>
+<details id="ocrReview" hidden class="mb-3">
+<summary>進階辨識校正</summary><p id="ocrPerformance" class="small"></p>
 <label><input id="disputedOnly" type="checkbox" checked> 只看有爭議的格子</label>
 <div class="table-responsive" style="max-height:360px"><table class="table table-sm">
 <thead><tr><th>位置</th><th>開格狀態（人工確認）</th><th>人工校正數字</th><th>辨識值 / 分數</th><th>模型結果</th><th>全表校正</th></tr></thead><tbody id="ocrCells"></tbody></table></div>
@@ -35,14 +37,32 @@
 <button id="saveCorrections" class="btn btn-outline-primary">保存已人工確認的格子與標籤</button>
 <button id="ocrBenchmark" class="btn btn-outline-secondary">真實照片 benchmark</button>
 <pre id="ocrBenchmarkResult" class="small mt-2" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+</details>
+<section class="card card-body mb-3" aria-label="盤面">
+  <h2 class="h5">盤面</h2>
+  <p id="boardCounts" class="text-body-secondary small">上傳照片或手動建立盤面</p>
+  <div class="board-scroll"><div id="boardTiles" class="board-grid"></div></div>
+  <div id="grid" hidden></div>
+  <p id="remainingDraft" class="text-break mt-3 mb-0" aria-live="polite"></p>
 </section>
-<div class="overflow-auto mb-3"><div id="grid" style="display:grid;gap:4px"></div></div>
+<dialog id="cellEditor" class="card p-3">
+  <form id="editCell">
+    <h2 id="cellTitle" class="h5"></h2>
+    <p id="cellHint" class="text-body-secondary small"></p>
+    <label class="d-block mb-2">狀態<select id="cellState" class="form-select">
+      <option value="OPENED">已開</option><option value="UNOPENED">未開</option><option value="UNCERTAIN">待確認</option>
+    </select></label>
+    <label class="d-block mb-3">數字<input id="cellValue" type="number" min="1" inputmode="numeric" class="form-control"></label>
+    <button class="btn btn-primary" type="submit">儲存格子</button>
+    <button class="btn btn-outline-secondary" type="button" id="cancelCell">取消</button>
+  </form>
+</dialog>
 <label class="form-check mb-3"><input id="confirmed" type="checkbox" class="form-check-input">
   <span class="form-check-label">確認盤面尺寸、每格的開格狀態及已開數字</span></label>
-<p id="remainingDraft" class="text-break" aria-live="polite"></p>
+
 <div class="input-group mb-3">
   <span class="input-group-text">目標數字</span><input id="target" type="number" min="1" class="form-control">
-  <button id="predict" class="btn btn-primary">預測並凍結</button>
+  <button id="predict" class="btn btn-primary">開始分析</button>
 </div>
 <details class="mb-3">
   <summary>證據設定</summary>
@@ -66,9 +86,9 @@
   </details>
   <details class="mb-3"><summary>全盤 Hungarian 指派</summary><p id="jointAssignment" class="text-break"></p></details>
   <div id="ranking" class="d-flex flex-wrap gap-2 mb-3"></div>
-  <h2 class="h4">AI 討論</h2>
+  <details class="mb-3"><summary>進階模型討論</summary>
   <div class="table-responsive"><table class="table table-sm"><thead><tr><th>模型</th><th>第一輪 → 第二輪</th><th>權重</th><th>理由</th></tr></thead><tbody id="models"></tbody></table></div>
-  <p id="advocate"></p>
+  <p id="advocate"></p></details>
   <details><summary>完整候選排名、全表 assignment、相關矩陣與三輪紀錄</summary><pre id="trace" style="max-height:450px;overflow:auto"></pre></details>
   <div class="input-group flex-wrap mt-3"><span class="input-group-text">實際揭露位置</span>
     <input id="actualRow" type="number" placeholder="列" aria-label="揭露列" inputmode="numeric" class="form-control" min="1">
@@ -76,13 +96,13 @@
     <button id="resolve" class="btn btn-outline-secondary">揭露實際位置</button></div>
   <p id="revealResult" class="mt-2 text-break" role="status"></p>
 </section>
-<hr>
-<h2 class="h4">完整歷史表格與回測</h2>
+<details class="mt-3"><summary>完整歷史表格與回測</summary>
 <p class="small">只有人工確認完整的 1～N 排列可加入訓練；未完成照片不能當作完整歷史。來源不可重複。</p>
 <input id="source" placeholder="唯一來源名稱，例如 board-2026-001" class="form-control mb-2">
 <button id="saveHistory" class="btn btn-outline-secondary mb-3">將上方完整表格加入歷史</button>
 <div class="d-flex flex-wrap gap-2"><button id="evaluate" class="btn btn-outline-primary">執行簡短回測（最多 8 張）</button>
 <button id="getEvaluation" class="btn btn-outline-secondary">讀取上次回測</button></div>
 <pre id="evaluation" class="mt-3" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+</details>
 {% endblock %}
 {% block extra_scripts %}<script src="/static/js/layout.js"></script>{% endblock %}

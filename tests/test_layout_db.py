@@ -9,6 +9,8 @@ pytestmark = pytest.mark.skipif(os.getenv("LAYOUT_TEST_DATABASE")!="1",reason="r
 
 def test_layout_api_storage_evaluation_resolution_and_ocr(tmp_path,monkeypatch):
     monkeypatch.setenv("LAYOUT_OCR_DATA_DIR",str(tmp_path))
+    from taiwan_lottery.config import settings
+    monkeypatch.setattr(settings, "LAYOUT_OCR_BACKEND", "legacy")
     asyncio.run(_scenario())
 
 
@@ -31,7 +33,7 @@ async def _scenario():
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as c:
                     # Existing application routes and database-backed lottery/bingo
                     # reads must survive the OCR changes.
-                    for page in ("/","/bingo","/predictions","/history/bingo","/analysis/lotto649"):
+                    for page in ("/","/dashboard","/bingo","/predictions","/history/bingo","/analysis/lotto649"):
                         response=await c.get(page)
                         assert response.status_code==200,(page,response.text)
                     for game in ("bingo","lotto649","daily_cash","super_lotto"):

@@ -21,7 +21,8 @@ from taiwan_lottery.ml.layout.calibration import Observation, probability_eviden
 from taiwan_lottery.ml.layout.manufacturing_prior import prior_for_board
 from taiwan_lottery.ml.layout.backtesting import metrics
 from taiwan_lottery.ml.layout.evidence_evaluation import evaluate_evidence
-from taiwan_lottery.ml.layout.ocr import recognize
+from taiwan_lottery.config import settings
+from taiwan_lottery.ml.layout import ollama_vision
 
 router = APIRouter()
 # Serialize CPU training/RNG scopes inside each application process.
@@ -248,6 +249,22 @@ async def resolve(run_id: int, body: Resolution, db: AsyncSession=Depends(get_db
     return record.outcome
 
 
+@router.get("/recognize/status")
+async def recognition_status():
+    if settings.LAYOUT_OCR_BACKEND == "legacy":
+        return {"backend": "legacy", "model": "legacy OCR"}
+    return await ollama_vision.model_status()
+
+
+@router.post("/recognize/inspect")
+async def inspect_draft(body: ollama_vision.Draft):
+    result = ollama_vision.inspect_board(body)
+    if body.target is not None and not result["review"]:
+        if body.target not in result["remaining_numbers"]:
+            raise HTTPException(422, "目標必須是盤面範圍內的剩餘數字。")
+    return result
+
+
 @router.post("/recognize")
 async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
                             cols: int | None=Form(None), corners: str | None=Form(None), retain: bool=Form(False)):
@@ -258,6 +275,12 @@ async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(No
     data = await file.read(8*1024*1024+1)
     if len(data)>8*1024*1024:
         raise HTTPException(413,"Image exceeds 8 MiB")
+    if settings.LAYOUT_OCR_BACKEND == "ollama":
+        try:
+            return await ollama_vision.recognize(data, rows, cols)
+        except ollama_vision.VisionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    from taiwan_lottery.ml.layout.ocr import recognize
     try:
         points = json.loads(corners) if corners else None
         return await run_in_threadpool(compute,recognize,data,rows,cols,points,retain)

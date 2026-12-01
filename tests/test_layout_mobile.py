@@ -1,4 +1,5 @@
-"""Opt-in Chromium acceptance test against a running app and local test database."""
+"""Browser acceptance against a migrated test DB and the local Ollama mock."""
+
 import os
 import shutil
 
@@ -7,7 +8,7 @@ import pytest
 from test_layout_photo_evidence import grid_image
 
 
-@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("width", [320, 390, 1280])
 def test_photo_first_mobile_flow(width):
     url = os.getenv("LAYOUT_BROWSER_URL")
     if not url:
@@ -18,59 +19,63 @@ def test_photo_first_mobile_flow(width):
     _, image = cv2.imencode(".png", grid_image(5, 8, perspective=True))
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
-        page = browser.new_page(viewport={"width": width, "height": 900}, ignore_https_errors=True)
-        page.goto(url + "/layout", wait_until="networkidle")
-        page.locator("#photo").set_input_files({"name": "grid.png", "mimeType": "image/png", "buffer": image.tobytes()})
-        page.locator("#grid input").first.wait_for(timeout=60000)
-        assert page.locator("#rows").input_value() == "5"
-        assert page.locator("#cols").input_value() == "8"
-        for field in page.locator("#grid input").all():
-            if field.input_value():
-                field.fill("")
-        page.locator("#disputedOnly").uncheck()
-        first_state = page.locator("#ocrCells select").first
-        first_state.select_option("OPENED")
-        page.locator("#confirmed").check()
-        page.locator("#target").fill("2")
-        page.locator("#predict").click()
-        expect(page.locator("#status")).to_contain_text("R1C1 請填入已刮數字")
-        expect(page.locator("#result")).to_be_hidden()
+        page = browser.new_page(viewport={"width": width, "height": 960}, ignore_https_errors=True)
+        page.goto(url + "/", wait_until="domcontentloaded")
+        expect(page.locator("#modelStatus")).to_contain_text("模型已安裝")
+        for rows, cols in [(5,8),(6,10),(8,10),(10,10),(10,16)]:
+            page.locator("#rows").fill(str(rows))
+            page.locator("#cols").fill(str(cols))
+            page.locator("#create").click()
+            expect(page.locator(".board-tile")).to_have_count(rows*cols)
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        page.locator("#manualDimensions").uncheck()
+        page.locator("#photo").set_input_files({"name":"grid.png","mimeType":"image/png","buffer":image.tobytes()})
+        page.locator("#recognize").click()
+        expect(page.locator(".board-tile")).to_have_count(40)
+        expect(page.locator("#ocrStatus")).to_contain_text("辨識完成")
+        expect(page.locator("#boardCounts")).to_contain_text("待確認 1")
 
-        first_state.select_option("UNCERTAIN")
+        page.locator("#target").fill("39")
         page.locator("#confirmed").check()
         page.locator("#predict").click()
-        expect(page.locator("#status")).to_contain_text("R1C1 請填入已刮數字")
-
-        for state in page.locator("#ocrCells select").all():
-            if state.input_value() != "UNOPENED":
-                state.select_option("UNOPENED")
-        first = page.locator("#grid input").first
-        page.get_by_label("R1C1 人工校正數字").fill("1")
-        assert first.input_value() == "1"
+        expect(page.locator("#status")).to_contain_text("R1C1")
+        tile=page.get_by_role("button",name="R1C1",exact=True)
+        tile.click()
+        page.locator("#cellState").select_option("OPENED")
+        page.locator("#cellValue").fill("1")
+        page.get_by_role("button",name="儲存格子").click()
+        expect(tile.locator("span")).to_have_text("1")
+        expect(page.locator("#boardCounts")).to_contain_text("待確認 0")
         page.locator("#confirmed").check()
-        page.locator("#predict").click()
-        expect(page.locator("#status")).to_contain_text("R1C1 已確認未刮")
-        first.fill("")
-        page.locator("#confirmed").check()
-        page.locator("#target").fill("2")
-        page.locator("#predict").click()
-        page.locator("#result").wait_for()
-        assert "均勻基準每格 2.50%" in page.locator("#summary").text_content()
-        expect(page.locator("#researchPanel summary")).to_have_text("experimental_research_score")
-        page.locator("#researchPanel summary").click()
-        assert page.locator("#researchRows tr").count() == 40
-        page.locator("#jointAssignment").evaluate("(e) => e.parentElement.open = true")
-        page.locator("#trace").evaluate("(e) => e.parentElement.open = true")
+        with page.expect_response(lambda r:r.url.endswith("/layout/predict") and r.ok) as forecast:
+            page.locator("#predict").click()
+        run=forecast.value.json()
+        target=run["target_prediction"]
+        expected=[(f"R{c['row']}C{c['col']}",f"T{i}") for i,c in enumerate(target["top5"],1)]
+        expect(page.locator(".board-tile.is-candidate")).to_have_count(5)
+        assert sorted(page.locator(".is-candidate").evaluate_all(
+            "(tiles)=>tiles.map(tile=>[tile.title,tile.lastElementChild.textContent])")) == sorted(map(list,expected))
+        expect(page.locator(".is-answer")).to_have_count(0)
+        expect(page.locator("#probabilityEvidence")).to_contain_text("每個未知格均為")
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
-        expect(page.locator("#researchTop")).to_contain_text("Top-3")
-        expect(page.locator("#probabilityEvidence")).to_contain_text("正式機率：每個未知格均為 1/40")
-        frozen_url = page.url
-        page.reload(wait_until="networkidle")
-        expect(page.locator("#summary")).to_contain_text("凍結 Run #")
-        page.locator("#actualRow").fill("1")
-        page.locator("#actualCol").fill("1")
+        screenshots=os.getenv("LAYOUT_SCREENSHOT_DIR")
+        if screenshots and width == 1280:
+            page.evaluate("window.scrollTo(0,0)")
+            page.screenshot(path=f"{screenshots}/layout-{width}.png",full_page=True)
+
+        page.reload(wait_until="domcontentloaded")
+        expect(page.locator(".is-candidate")).to_have_count(5)
+        hit=target["top1"]
+        page.locator("#actualRow").fill(str(hit["row"]))
+        page.locator("#actualCol").fill(str(hit["col"]))
         page.locator("#resolve").click()
-        expect(page.locator("#revealResult")).to_contain_text("Top-3 命中")
+        expect(page.locator(".is-answer span")).to_have_text("39")
+        expect(page.locator(".is-answer")).to_have_css("background-color","rgb(21, 128, 61)")
+        stored=page.request.get(f"{url}/api/v1/layout/runs/{run['run_id']}").json()
+        assert stored["result"] == {key:value for key,value in run.items() if key!="run_id"}
+        assert stored["outcome"]["actual"] == {"row":hit["row"],"col":hit["col"]}
+        page.reload(wait_until="domcontentloaded")
+        expect(page.locator(".is-answer span")).to_have_text("39")
         expect(page.locator("#resolve")).to_be_hidden()
-        assert page.url == frozen_url
-        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        if screenshots and width == 390:
+            page.screenshot(path=f"{screenshots}/layout-{width}.png",full_page=True)
