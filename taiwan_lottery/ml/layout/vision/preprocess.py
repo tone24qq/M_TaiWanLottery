@@ -55,6 +55,31 @@ def variants(rgb):
     return output
 
 
+def intact_elliptical_cover(bgr):
+    """Require a centered, solid dark ellipse even when the grid stretches it."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    dark = (gray < .66 * np.percentile(gray, 85)).astype("uint8")
+    contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    height, width = gray.shape
+    for contour in contours:
+        if len(contour) < 5:
+            continue
+        (x, y), (a, b), angle = cv2.fitEllipse(contour)
+        if abs(x-width/2) > .13*width or abs(y-height/2) > .13*height or min(a,b) < .18*min(gray.shape):
+            continue
+        if not .08*gray.size <= np.pi*a*b/4 <= .82*gray.size:
+            continue
+        ellipse = np.zeros_like(dark)
+        cv2.ellipse(ellipse, ((x,y), (a,b), angle), 1, -1)
+        if np.mean(dark[ellipse > 0]) < .94:
+            continue
+        outline = np.zeros_like(dark)
+        cv2.drawContours(outline, [contour], 0, 1, -1)
+        if np.count_nonzero(ellipse & outline) / np.count_nonzero(ellipse | outline) >= .85:
+            return True
+    return False
+
+
 class CellStateClassifier:
     """Conservative visual heuristic, never consults OCR text.
 
@@ -62,7 +87,7 @@ class CellStateClassifier:
     OPENED. Mixed scratched/saturated/glary cells remain UNCERTAIN for a human.
     These thresholds are disclosed heuristics, not calibrated state probabilities.
     """
-    def classify(self, rgb):
+    def classify(self, rgb, full_bgr=None):
         gray=cv2.cvtColor(rgb,cv2.COLOR_RGB2GRAY)
         hsv=cv2.cvtColor(rgb,cv2.COLOR_RGB2HSV)
         edges=cv2.Canny(gray,60,150)
@@ -92,7 +117,10 @@ class CellStateClassifier:
             state="OPENED"
         else:
             state="UNCERTAIN"
-        return {"state":state,"quality":q,"method":"central_cover_and_glyph_v2",
+        method = "central_cover_and_glyph_v2"
+        if state != "UNOPENED" and full_bgr is not None and intact_elliptical_cover(full_bgr):
+            state, method = "UNOPENED", "intact_elliptical_cover"
+        return {"state":state,"quality":q,"method":method,
                 "needs_confirmation":state=="UNCERTAIN"}
 
 

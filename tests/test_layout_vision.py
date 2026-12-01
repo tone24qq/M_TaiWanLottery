@@ -229,3 +229,23 @@ def test_experimental_parseq_abstains_without_native_numeric_evidence(monkeypatc
 
     monkeypatch.setattr(scene, "digit_lattice", unintended_lattice)
     assert engine.recognize({"rgb": cell()}, 40).candidates == []
+
+
+def test_intact_narrow_cover_is_distinct_from_revealed_ellipse():
+    import cv2
+    from taiwan_lottery.ml.layout.vision.preprocess import intact_elliptical_cover
+
+    board = np.full((80, 80, 3), 220, np.uint8)
+    cv2.ellipse(board, (40,40), (15,28), 0, 0, 360, (18,18,18), -1)
+    assert intact_elliptical_cover(board)
+    assert CellStateClassifier().classify(board[6:-6,6:-6], full_bgr=board)["state"] == "UNOPENED"
+    cv2.rectangle(board, (34,32), (48,52), (210,210,210), -1)
+    assert not intact_elliptical_cover(board)
+
+
+def test_uncertain_cell_cannot_take_confirmed_opened_cells_number():
+    cells = [proposal("UNCERTAIN", [(13,.99),(14,.20)]), proposal("OPENED", [(13,.80),(15,.55)])]
+    constrain(cells, 40, assign_uncertain=False)
+    assert [cell["value"] for cell in cells] == [None, 13]
+    assert cells[0]["ensemble"]["candidates"][0]["value"] == 13
+    assert cells[0]["correction_reason"] == "abstain_requires_opened_confirmation"

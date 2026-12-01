@@ -42,7 +42,8 @@ def recognize_board(original,warped,rows,cols,corners,retain=False):
             index=row*cols+col
             rgb,views,margins=cell_views(warped,row,col)
             bgr=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
-            state=classifier.classify(rgb)
+            full=warped[row*80:(row+1)*80,col*80:(col+1)*80]
+            state=classifier.classify(rgb,full_bgr=full)
             outputs=[]
             if state["state"]!="UNOPENED":
                 for backend in backends:
@@ -75,7 +76,7 @@ def recognize_board(original,warped,rows,cols,corners,retain=False):
                 cv2.imwrite(str(location/f"{index}.png"),bgr)
     before=[p["ensemble"]["candidates"][0]["value"] for p in proposals if p["ensemble"]["candidates"]]
     duplicates=sorted(k for k,v in Counter(before).items() if v>1)
-    constrain(proposals,rows*cols)
+    constrain(proposals,rows*cols,assign_uncertain=False)
     from .review import apply_review
     for p in proposals:
         apply_review(p,rows*cols)
