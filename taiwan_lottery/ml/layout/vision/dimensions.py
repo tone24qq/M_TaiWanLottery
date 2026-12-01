@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-from .grid import ordered
+from .grid import grid_score, ordered, repeated_cell_candidates
 
 
 def _quads(gray):
@@ -111,6 +111,19 @@ def infer_dimensions(image, corners=None):
                 if key not in candidates or score > candidates[key]["geometry_score"]:
                     candidates[key] = dict(rows=rows, cols=cols, total_cells=rows*cols,
                                            geometry_score=float(score), corners=(quad/scale).tolist())
+    if not candidates and corners is None:
+        # White or broken rules may lack a closed frame at the original
+        # scale. Rectify the repeated covers first, then verify both axes.
+        for quad, inliers, _, rows, cols in repeated_cell_candidates(small):
+            coverage = inliers / (rows*cols)
+            support = grid_score(small, quad, rows, cols)
+            if coverage < .50 or support < .60:
+                continue
+            key = (int(rows), int(cols))
+            score = float(.95*support + .05*coverage)
+            if key not in candidates or score > candidates[key]["geometry_score"]:
+                candidates[key] = dict(rows=key[0], cols=key[1], total_cells=key[0]*key[1],
+                                       geometry_score=score, corners=(ordered(quad)/scale).tolist())
     ranked = sorted(candidates.values(), key=lambda item: -item["geometry_score"])
     best = ranked[0] if ranked else None
     margin = best["geometry_score"] - ranked[1]["geometry_score"] if len(ranked) > 1 else 1

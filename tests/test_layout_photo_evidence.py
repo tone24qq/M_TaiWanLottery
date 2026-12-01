@@ -119,3 +119,26 @@ def test_competing_grid_dimensions_require_confirmation():
     result = infer_dimensions(photo)
     assert result["status"] == "needs_dimension_confirmation"
     assert {(8,10),(10,8)} <= {(r["rows"], r["cols"]) for r in result["alternative_candidates"]}
+
+
+@pytest.mark.parametrize("rows,cols", [(5,8), (8,5)])
+def test_repeated_covers_recover_grid_without_closed_frame(monkeypatch, rows, cols):
+    from taiwan_lottery.ml.layout.vision import dimensions
+
+    size, offset = 64, 30
+    photo = np.full((rows*size+2*offset, cols*size+2*offset, 3), 160, np.uint8)
+    white = (245, 245, 245)
+    for row in range(rows+1):
+        y = offset+row*size
+        cv2.line(photo, (offset,y), (offset+cols*size,y), white, 2)
+    for col in range(cols+1):
+        x = offset+col*size
+        cv2.line(photo, (x,offset), (x,offset+rows*size), white, 2)
+    for row in range(rows):
+        for col in range(cols):
+            cv2.circle(photo, (offset+col*size+size//2, offset+row*size+size//2),
+                       24, (15,15,15), -1)
+    monkeypatch.setattr(dimensions, "_quads", lambda _: [])
+    result = dimensions.infer_dimensions(photo)
+    assert result["status"] == "detected", result
+    assert (result["rows"], result["cols"]) == (rows, cols)

@@ -6,13 +6,14 @@ import pytest
 from taiwan_lottery.ml.layout.vision.regression import validate_truth
 
 ROOT=os.getenv("LAYOUT_REAL_REGRESSION_DIR")
-pytestmark=pytest.mark.skipif(not ROOT,reason="private real-photo fixtures not supplied")
+requires_regression_artifacts=pytest.mark.skipif(not ROOT,reason="private real-photo fixtures not supplied")
 
 
 def load(name):
     return json.loads((Path(ROOT)/name).read_text())
 
 
+@requires_regression_artifacts
 def test_private_fixture_integrity():
     truth=load("ground_truth.json")
     assert truth
@@ -22,6 +23,7 @@ def test_private_fixture_integrity():
         assert (Path(ROOT)/record["image"]).is_file()
 
 
+@requires_regression_artifacts
 def test_real_pipeline_acceptance():
     baseline=load("baseline_metrics.json")["images"]
     final=load("final_metrics.json")["images"]
@@ -36,8 +38,28 @@ def test_real_pipeline_acceptance():
     assert sum(m["final"]["correct"] for m in final)>=sum(m["before_constraint"]["correct"] for m in final)
 
 
+@requires_regression_artifacts
 def test_no_synthetic_accuracy_or_automatic_promotion_claim():
     manifest=load("validation_summary.json")
     assert manifest["fixture_role"]=="regression_only"
     assert manifest["runtime_models_promoted_from_regression"]==[]
     assert manifest["real_photo_images"]>0
+
+
+@pytest.mark.skipif(not os.getenv("LAYOUT_REAL_PHOTO_BUNDLE"), reason="private ZIP photos unavailable")
+@pytest.mark.parametrize("name,shape", [
+    ("photo_01_80_8x10.jpg", (8, 10)),
+    ("photo_02_40_5x8.jpg", (5, 8)),
+    ("photo_03_25_5x5.jpg", (5, 5)),
+    ("photo_04_40_8x5.jpg", (8, 5)),
+])
+def test_private_photo_auto_dimensions(name, shape):
+    import cv2
+    from taiwan_lottery.ml.layout.vision.dimensions import infer_dimensions
+
+    path = Path(os.environ["LAYOUT_REAL_PHOTO_BUNDLE"]) / name
+    image = cv2.imread(str(path))
+    assert image is not None, str(path)
+    result = infer_dimensions(image)
+    assert result["status"] == "detected", result
+    assert (result["rows"], result["cols"]) == shape

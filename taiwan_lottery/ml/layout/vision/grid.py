@@ -130,7 +130,7 @@ def detect_grid(image,rows,cols):
                              "score":score,"candidates_checked":len(candidates)}
 
 
-def repeated_cell_candidates(gray,rows,cols):
+def repeated_cell_candidates(gray,rows=None,cols=None):
     """Fit a projective lattice to repeated covering/cell contours, not text."""
     from sklearn.cluster import DBSCAN
     h,w=gray.shape
@@ -163,12 +163,12 @@ def repeated_cell_candidates(gray,rows,cols):
         clusters=DBSCAN(eps=2.3*max(bw,bh),min_samples=3).fit_predict(points)
         for cluster in set(clusters)-{-1}:
             centers=points[clusters==cluster]
-            if len(centers)<max(rows,cols)*1.5:continue
+            if len(centers)<max(rows or 3,cols or 3)*1.5:continue
             fit=_fit_lattice(centers,bw,bh,rows,cols)
             if fit is not None:
-                p,inliers=fit
+                p,inliers,*dimensions=fit
                 if (p[:,0]>=0).all() and (p[:,0]<w).all() and (p[:,1]>=0).all() and (p[:,1]<h).all():
-                    candidates.append((p,inliers,len(centers)))
+                    candidates.append((p,inliers,len(centers),*dimensions))
     return candidates
 
 
@@ -201,24 +201,29 @@ def _fit_lattice(points,bw,bh,rows,cols):
         if len(valid)<10:continue
         low=valid.min(axis=0);high=valid.max(axis=0)
         shape=high-low+1
-        if min(shape)<=0 or max(shape)>150 or shape[0]<cols or shape[1]<rows:continue
+        if min(shape)<1 or max(shape)>100:
+            continue
+        fit_cols,fit_rows = shape if rows is None else (cols,rows)
+        if min(fit_rows,fit_cols)<2 or fit_rows*fit_cols>400 or shape[0]<fit_cols or shape[1]<fit_rows:
+            continue
         occupancy=np.zeros((shape[1],shape[0]),float)
         occupancy[valid[:,1]-low[1],valid[:,0]-low[0]]=1
-        totals=convolve2d(occupancy,np.ones((rows,cols)),mode="valid")
+        totals=convolve2d(occupancy,np.ones((fit_rows,fit_cols)),mode="valid")
         yy,xx=np.unravel_index(np.argmax(totals),totals.shape)
         origin=low+np.array([xx,yy])
-        use=keep&(ij[:,0]>=origin[0])&(ij[:,0]<origin[0]+cols)&(ij[:,1]>=origin[1])&(ij[:,1]<origin[1]+rows)
+        use=keep&(ij[:,0]>=origin[0])&(ij[:,0]<origin[0]+fit_cols)&(ij[:,1]>=origin[1])&(ij[:,1]<origin[1]+fit_rows)
         unique={}
         for index in np.flatnonzero(use):
             key=tuple(ij[index])
             if key not in unique or errors[index]<errors[unique[key]]:unique[key]=index
         selected=np.array(list(unique.values()))
-        if len(selected)<max(rows,cols)*1.5:continue
+        if len(selected)<max(fit_rows,fit_cols)*1.5:continue
         H,inliers=cv2.findHomography(points[selected],(ij[selected]-origin).astype(float),cv2.RANSAC,.17)
         if H is None:continue
         n=int(inliers.sum())
-        if best is None or n>best[0]:best=(n,H)
+        if best is None or n>best[0]:best=(n,H,fit_rows,fit_cols)
     if best is None:return None
-    n,H=best
-    outer=np.float32([[[-.5,-.5],[cols-.5,-.5],[cols-.5,rows-.5],[-.5,rows-.5]]])
-    return cv2.perspectiveTransform(outer,np.linalg.inv(H))[0],n
+    n,H,fit_rows,fit_cols=best
+    outer=np.float32([[[-.5,-.5],[fit_cols-.5,-.5],[fit_cols-.5,fit_rows-.5],[-.5,fit_rows-.5]]])
+    quad=cv2.perspectiveTransform(outer,np.linalg.inv(H))[0]
+    return (quad,n,fit_rows,fit_cols) if rows is None else (quad,n)
