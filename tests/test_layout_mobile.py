@@ -45,7 +45,8 @@ def test_photo_first_mobile_flow(width):
             if state.input_value() != "UNOPENED":
                 state.select_option("UNOPENED")
         first = page.locator("#grid input").first
-        first.fill("1")
+        page.get_by_label("R1C1 人工校正數字").fill("1")
+        assert first.input_value() == "1"
         page.locator("#confirmed").check()
         page.locator("#predict").click()
         expect(page.locator("#status")).to_contain_text("R1C1 已確認未刮")
@@ -69,7 +70,7 @@ def test_photo_first_mobile_flow(width):
         page.locator("#actualRow").fill("1")
         page.locator("#actualCol").fill("1")
         page.locator("#resolve").click()
-        expect(page.locator("#revealResult")).to_contain_text("研究 Top-3")
+        expect(page.locator("#revealResult")).to_contain_text("Top-3 命中")
         expect(page.locator("#resolve")).to_be_hidden()
         assert page.url == frozen_url
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
