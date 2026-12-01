@@ -2,26 +2,38 @@
 (() => {
   const el = id => document.getElementById(id);
   let corners = [], image = null, runId = null, busy = false, ocrResult = null;
+  let queuedPhoto = false;
+  let builtDimensions = null, overlay = [];
   const coordinate = x => x ? 'R'+x.row+'C'+x.col : '—';
+  function showRemaining() {
+    const values = new Set(Array.from(el('grid').children, input => Number(input.value)));
+    const remaining = Array.from(el('grid').children, (_, i) => i+1).filter(n => !values.has(n));
+    el('remainingDraft').textContent = remaining.length ? '目前剩餘數字 '+remaining.join('、') : '';
+  }
   const dimensions = () => ({rows: Number(el('rows').value), cols: Number(el('cols').value)});
   function build(cells) {
     const {rows, cols} = dimensions();
     if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows<1 || cols<1 || rows>100 || cols>100 || rows*cols>400) throw Error('最多 400 格');
+    builtDimensions = {rows, cols};
+    overlay = [];
+    if (image) draw();
+    el('result').hidden = true;
+    runId = null;
     el('grid').replaceChildren();
     el('grid').style.gridTemplateColumns = 'repeat('+cols+', minmax(42px,1fr))';
     for (let i=0; i<rows*cols; i++) {
       const input = document.createElement('input');
-      input.type='number'; input.min=1; input.max=rows*cols;
+      input.type='number'; input.inputMode='numeric'; input.min=1; input.max=rows*cols;
       input.className='form-control px-1 text-center'; input.value=cells?.[i] ?? '';
       input.setAttribute('aria-label', 'R'+(Math.floor(i/cols)+1)+'C'+(i%cols+1));
-      input.addEventListener('input', () => {el('confirmed').checked=false;});
+      input.addEventListener('input', () => {el('confirmed').checked=false;showRemaining();});
       el('grid').append(input);
     }
-    el('confirmed').checked=false;
+    el('confirmed').checked=false;showRemaining();
   }
   const board = () => {
     const dims=dimensions();
-    if (el('grid').children.length!==dims.rows*dims.cols) throw Error('尺寸已更改，請重新建立表格');
+    if (builtDimensions?.rows !== dims.rows || builtDimensions?.cols !== dims.cols) throw Error('尺寸已更改，請重新建立表格');
     return {...dims,cells:Array.from(el('grid').children, i=>i.value==='' ? null : Number(i.value))};
   };
   async function api(path, body) {
@@ -37,52 +49,164 @@
       if(busy) return; busy=true; el(id).disabled=true; el('status').textContent='處理中…';
       try {await fn(); el('status').textContent='完成';}
       catch(e) {el('status').textContent=e.message;}
-      finally {busy=false; el(id).disabled=false;}
+      finally {
+        busy=false;el(id).disabled=false;
+        if (queuedPhoto) {queuedPhoto=false;el('recognize').click();}
+      }
     };
   }
   action('create',()=>{build();ocrResult=null;el('ocrReview').hidden=true;});
+  for (const id of ['rows','cols']) el(id).addEventListener('input',()=>{
+    el('manualDimensions').checked=true;el('confirmed').checked=false;
+  });
   el('photo').onchange=()=>{
     const file=el('photo').files[0]; if(!file) return;
-    const url=URL.createObjectURL(file); image=new Image();
-    image.onload=()=>{corners=[];draw();URL.revokeObjectURL(url);}; image.src=url;
+    ocrResult=null;overlay=[];corners=[];runId=null;
+    el('ocrReview').hidden=true;el('result').hidden=true;el('confirmed').checked=false;
+    el('grid').replaceChildren();builtDimensions=null;showRemaining();
+    const url=URL.createObjectURL(file), next=new Image();
+    next.onload=()=>{
+      URL.revokeObjectURL(url);
+      if (el('photo').files[0]!==file) return;
+      image=next;draw();if(busy) queuedPhoto=true;else el('recognize').click();
+    };
+    next.src=url;
   };
   function draw() {
     const canvas=el('photoCanvas'); canvas.hidden=false;
     canvas.width=image.width;canvas.height=image.height;
     const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
     corners.forEach(([x,y],i)=>{ctx.fillStyle='red';ctx.beginPath();ctx.arc(x,y,Math.max(image.width/100,4),0,Math.PI*2);ctx.fill();ctx.font=(image.width/30)+'px sans-serif';ctx.fillText(i+1,x,y);});
-    el('ocrStatus').textContent='已選 '+corners.length+' / 4 個表格外角。辨識後請校正所有可見數字。';
+    if (ocrResult?.image_lattice) {
+      const stride=ocrResult.cols+1;
+      overlay.forEach(({row,col}, index)=>{
+        const first=(row-1)*stride+col-1;
+        const points=[first,first+1,first+1+stride,first+stride].map(i=>ocrResult.image_lattice[i]);
+        ctx.beginPath();ctx.moveTo(...points[0]);points.slice(1).forEach(p=>ctx.lineTo(...p));ctx.closePath();
+        ctx.fillStyle='rgba(255, 193, 7, .45)';ctx.fill();
+        ctx.strokeStyle='#aa4c00';ctx.lineWidth=Math.max(2,image.width/320);ctx.stroke();
+        ctx.font='bold '+Math.max(14,image.width/45)+'px sans-serif';ctx.fillStyle='#241407';
+        ctx.fillText(String(index+1),...points[3]);
+      });
+    }
   }
   el('photoCanvas').onclick=e=>{
     if(!image || corners.length>=4) return;
     const box=e.target.getBoundingClientRect();
     corners.push([(e.clientX-box.left)*image.width/box.width,(e.clientY-box.top)*image.height/box.height]);draw();
+    el('ocrStatus').textContent='已選 '+corners.length+' / 4 個外角。';
   };
   el('resetCorners').onclick=()=>{corners=[];if(image) draw();};
-  action('recognize',async()=>{
+  async function recognize(){
     const file=el('photo').files[0];if(!file) throw Error('請先選擇照片');
     if(corners.length!==0 && corners.length!==4) throw Error('請選滿四個角或清除角點');
     const dims=dimensions(), data=new FormData();data.append('file',file);
-    data.append('rows',dims.rows);data.append('cols',dims.cols);
+    if (el('manualDimensions').checked) {data.append('rows',dims.rows);data.append('cols',dims.cols);}
     data.append('retain',el('retainOCR').checked);
     if(corners.length===4) data.append('corners',JSON.stringify(corners));
+    el('ocrStatus').textContent='正在辨識照片…';
     const result=await api('/recognize',data);
-    if(result.status!=='needs_confirmation') throw Error(result.reason);
-    build(result.cells);ocrResult=result;renderOCR();el('ocrStatus').textContent='辨識草稿已填入；未開/不確定格保持空白。請核對每格及全表校正。';
-  });
+    if(el('photo').files[0]!==file) return;
+    el('dimensionCandidates').replaceChildren();
+    if(result.status==='needs_dimension_confirmation') {
+      el('dimensionControls').open=true;
+      el('ocrStatus').textContent='無法可靠辨識尺寸，請選擇候選或輸入列與欄。';
+      result.alternative_candidates.forEach(candidate=>{
+        const button=document.createElement('button');
+        button.className='btn btn-sm btn-outline-secondary';
+        button.textContent=candidate.rows+' × '+candidate.cols;
+        button.onclick=()=>{
+          el('rows').value=candidate.rows;el('cols').value=candidate.cols;
+          el('manualDimensions').checked=true;corners=candidate.corners;el('recognize').click();
+        };
+        el('dimensionCandidates').append(button);
+      });
+      throw Error('請確認尺寸');
+    }
+    if(result.status!=='needs_confirmation') throw Error(result.reason || '請選擇表格四個外角');
+    el('rows').value=result.rows;el('cols').value=result.cols;
+    el('dimensionControls').open=true;
+    build(result.cells.map((value, i)=>result.proposals[i].disputed ? null : value));
+    ocrResult=result;renderOCR();
+    result.proposals.forEach((p,index)=>el('grid').children[index].classList.toggle('bg-warning-subtle',p.disputed));
+    el('ocrStatus').textContent='已辨識 '+result.rows+' × '+result.cols+'。請核對黃色爭議格；空白格須確認未刮。';
+  }
+  action('recognize',recognize);
   action('predict',async()=>{
     if(!el('confirmed').checked) throw Error('請先確認表格');
-    const r=await api('/predict',{...board(),target:Number(el('target').value)});
+    const b=board(), values=b.cells.filter(value=>value!==null);
+    if (new Set(values).size!==values.length || values.some(value=>!Number.isInteger(value) || value<1 || value>b.cells.length)) {
+      throw Error('請校正重複的數字或 1～N 以外的值');
+    }
+    const unresolved = ocrResult?.proposals.find((p, index) =>
+      b.cells[index] === null && (p.manualState || p.state) !== 'UNOPENED'
+    );
+    if (unresolved) throw Error(coordinate(unresolved)+' 請填入已刮數字，或確認該格未刮。');
+    const conflicting = ocrResult?.proposals.find((p, index) =>
+      p.manualState === 'UNOPENED' && b.cells[index] !== null
+    );
+    if (conflicting) throw Error(coordinate(conflicting)+' 已確認未刮，請清除數字或修正狀態。');
+    const r=await api('/predict',{...b,target:Number(el('target').value),personal_test:true,
+      physical_board_id:el('physicalBoardId').value.trim() || el('ocrSourceBoard').value.trim() || null,
+      manufacturing_source_key:el('manufacturingSource').value.trim() || null});
+    showPrediction(r);
+    if (r.status==='ready') history.replaceState(null,'','?run='+r.run_id);
+  });
+  function showPrediction(r) {
     runId=r.run_id;el('result').hidden=false;
+    el('revealResult').textContent='';
+    el('actualRow').value='';el('actualCol').value='';
     el('ranking').replaceChildren();el('models').replaceChildren();
     el('trace').textContent=JSON.stringify(r,null,2);
+    el('researchPanel').hidden=true;el('researchDisclaimer').hidden=true;
+    el('researchRows').replaceChildren();
+    for (const id of ['remaining','probabilityEvidence','jointAssignment','advocate']) el(id).textContent='';
+    overlay=[];if(image) draw();
+    el('resolve').parentElement.classList.toggle('d-none',r.status!=='ready');
     if(r.status==='already_revealed') {el('summary').textContent='目標已揭露：'+coordinate(r);return;}
-    const c=r.consensus;
-    el('summary').textContent='共識：'+c.strength+'；分歧 '+(c.disagreement_level*100).toFixed(0)+'%；隨機 Top-1 基準 '+(r.random_baseline.top1*100).toFixed(1)+'%；全表分配 '+coordinate(c.target_assignment)+(c.assignment_disagrees_with_top1?'（與單一排名不同）':'')+'。討論效果尚未證實。';
-    [['Top 1',[c.top1]],['Top 3',c.top3],['Top 5',c.top5]].forEach(([label,items])=>{
+    const c=r.consensus, target=r.target_prediction;
+    const bInfo=r.board_summary;
+    const percent=value=>(value*100).toFixed(2)+'%';
+    const probabilityLabel=r.probability_status==='calibrated_estimate' ? '估計機率'
+      : r.probability_status==='manufacturing_prior' && r.alpha>0 ? '製造先驗' : null;
+    const baseline=percent(1/bInfo.unknown);
+    el('summary').textContent=bInfo.rows+' × '+bInfo.cols+'（'+bInfo.total_cells+' 格），已開 '+bInfo.opened+
+      '、未開 '+bInfo.unknown+'。凍結 Run #'+r.run_id+'，目標 '+r.target+'，均勻基準每格 '+baseline+'。分歧 '+percent(c.disagreement_level)+'。';
+    el('remaining').textContent='剩餘數字 '+r.number_order.join('、');
+    el('probabilityEvidence').textContent='機率狀態 '+r.probability_status+'，證據 '+r.evidence_source+
+      '（Level '+r.evidence_level+'）。製造盤 '+r.manufacturing_samples+'、fresh '+r.fresh_samples+
+      '、真實 OOS '+r.real_oos_samples+'、α '+r.alpha.toFixed(3)+'。'+
+      (r.calibration_method ? ' Log loss '+r.calibration_log_loss.toFixed(4)+'（基準 '+r.baseline_log_loss.toFixed(4)+
+        '），Brier '+r.calibration_brier.toFixed(4)+'（基準 '+r.baseline_brier.toFixed(4)+'）。' : '');
+    if (r.probability_status==='uniform_baseline') {
+      el('probabilityEvidence').textContent+=' 正式機率：每個未知格均為 1/'+bInfo.unknown+'（'+baseline+'）。';
+    }
+    const personal=r.personal_research;
+    const research=personal?.ranking || r.research_ranking;
+    if (research) {
+      el('researchTop').textContent=[1,3,5].map(k=>'Top-'+k+' '+research.slice(0,k).map(coordinate).join('、')).join('｜');
+      el('researchAvailability').textContent=personal?.status==='ready' ? '' :
+        '此盤目前顯示原研究排序。數字關係模型需為 8×5、剩 10 格且已載入研究模型。';
+      const formal = new Map(c.ranking.map(cell => [coordinate(cell), cell.probability]));
+      research.forEach((cell, index) => {
+        const row = document.createElement('tr');
+        [index+1, coordinate(cell), percent(formal.get(coordinate(cell))), cell.score.toFixed(5),
+          ...['whole_board','numeric_relation','remaining_set','global_assignment']
+            .map(key=>cell[key]?.toFixed(5) ?? '—')].forEach(value => {
+          const col = document.createElement('td'); col.textContent=value; row.append(col);
+        });
+        el('researchRows').append(row);
+      });
+      el('researchPanel').hidden=false;el('researchDisclaimer').hidden=false;
+    }
+    el('jointAssignment').textContent='目標 Top‑1 '+coordinate(target.top1)+'，Hungarian '+coordinate(c.target_assignment)+
+      (target.assignment_disagrees_with_top1 ? '（兩者位置不同）' : '')+'。'+
+      c.assignment.map(x=>x.number+' → '+coordinate(x)).join('、');
+    if (ocrResult?.rows===bInfo.rows && ocrResult?.cols===bInfo.cols) {overlay=research?.slice(0,3) || target.top3;if(image)draw();}
+    [['Top 1',[target.top1]],['Top 3',target.top3],['Top 5',target.top5]].forEach(([label,items])=>{
       const group=document.createElement('div');group.className='w-100';
       const title=document.createElement('strong');title.textContent=label+' ';group.append(title);
-      items.forEach((x,i)=>{const badge=document.createElement('span');badge.className='badge bg-secondary p-2 me-1 mb-1';badge.textContent=(i+1)+'. '+coordinate(x)+' 分數 '+x.score.toFixed(4);group.append(badge);});
+      items.forEach((x,i)=>{const badge=document.createElement('span');badge.className='badge bg-secondary p-2 me-1 mb-1';badge.textContent=(i+1)+'. '+coordinate(x)+' 相對分數 '+x.score.toFixed(4)+(probabilityLabel?' · '+probabilityLabel+' '+percent(x.probability):'');group.append(badge);});
       el('ranking').append(group);
     });
     r.round1.forEach(p=>{
@@ -95,7 +219,7 @@
     });
     const d=r.devils_advocate;
     el('advocate').textContent='支持 '+d.support_models+' / 反對 '+d.oppose_models+'；替代候選 '+coordinate(d.alternative)+'；風險 '+d.risk+'：'+d.reasons.join(', ');
-  });
+  }
   action('saveHistory',async()=>{
     if(!el('confirmed').checked) throw Error('請先確認完整表格');
     await api('/history',{...board(),source:el('source').value});
@@ -103,14 +227,31 @@
   action('resolve',async()=>{
     if(!runId) throw Error('請先預測');
     const r=await api('/runs/'+runId+'/resolve',{row:Number(el('actualRow').value),col:Number(el('actualCol').value)});
+    showOutcome(r);
     el('trace').textContent+='\nActual outcome:\n'+JSON.stringify(r,null,2);
   });
+  function showOutcome(r) {
+    el('resolve').parentElement.classList.add('d-none');
+    const hit = k => r.research[k] ? '命中' : '未命中';
+    el('revealResult').textContent='已記錄 '+coordinate(r.actual)+'。'+
+      (r.formal ? '正式機率 '+(r.formal.probability*100).toFixed(2)+'%；Hungarian '+(r.formal.hungarian_hit?'命中':'未命中')+'。' : '')+
+      (r.research ? '研究 Top-1 '+hit('top1')+'、Top-3 '+hit('top3')+'、Top-5 '+hit('top5')+
+        '；實際排名 '+r.research.actual_rank+'、MRR '+r.research.mrr.toFixed(4)+'。' : '');
+  }
+  const savedRun = new URLSearchParams(location.search).get('run');
+  if (savedRun && /^[0-9]+$/.test(savedRun)) {
+    api('/runs/'+savedRun).then(r=>{
+      if (r.result.status!=='ready' || !r.result.board_summary) throw Error('此 Run 無法顯示預測');
+      showPrediction({run_id:r.run_id,...r.result});
+      if (r.outcome) showOutcome(r.outcome);
+    }).catch(e=>{el('status').textContent=e.message;});
+  }
   function showEvaluation(r) {
     el('evaluation').textContent=JSON.stringify({status:r.status,aggregate:r.aggregate,
-      individual_models:r.individual_models,discussion_gain:r.discussion_gain,
+      individual_models:r.individual_models,probability_evaluation:r.probability_evaluation,discussion_gain:r.discussion_gain,
       discussion_improved:r.discussion_improved,warning:r.warning},null,2);
   }
-  action('evaluate',async()=>showEvaluation(await api('/evaluation',{...dimensions(),max_folds:8})));
+  action('evaluate',async()=>showEvaluation(await api('/evaluation',{...dimensions(),max_folds:8,manufacturing_source_key:el('manufacturingSource').value.trim() || null})));
   action('getEvaluation',async()=>showEvaluation(await api('/evaluation?'+new URLSearchParams(dimensions()))));
 
   function renderOCR() {
@@ -126,6 +267,18 @@
       ['OPENED','UNOPENED','UNCERTAIN'].forEach(value=>{const opt=document.createElement('option');opt.value=value;opt.textContent=value;select.append(opt);});
       select.value=p.manualState || p.state;select.onchange=()=>{p.manualState=select.value;el('confirmed').checked=false;};
       state.append(select);tr.append(state);
+      const edit=document.createElement('td'), field=document.createElement('input');
+      field.type='number';field.inputMode='numeric';field.min=1;field.max=ocrResult.rows*ocrResult.cols;
+      field.className='form-control form-control-sm';field.style.minWidth='4rem';
+      field.setAttribute('aria-label',coordinate(p)+' 人工校正數字');
+      const gridField=el('grid').children[index];
+      field.value=gridField.value;
+      field.oninput=()=>{
+        gridField.value=field.value;
+        gridField.dispatchEvent(new Event('input'));
+      };
+      gridField.oninput=()=>{field.value=gridField.value;};
+      edit.append(field);tr.append(edit);
       const values=[String(p.value ?? 'unknown')+' / '+p.confidence.toFixed(3),
         p.raw_engines.map(x=>x.engine+': '+(x.candidates.map(c=>c.value+' ('+c.score.toFixed(2)+')').join(' / ')||x.status)).join('; '),
         p.corrected ? p.correction_reason : '—'];
@@ -153,5 +306,4 @@
     el('ocrBenchmarkResult').textContent=JSON.stringify(r,null,2);
   });
 
-  build();
 })();

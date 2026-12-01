@@ -59,8 +59,9 @@ class RecognitionConsensus:
                 "weights":weights,"score_kind":"uncalibrated_evidence_score_not_accuracy"}
 
 
-def constrain(proposals, maximum):
-    opened=[p for p in proposals if p["state"] in ("OPENED","UNCERTAIN")]
+def constrain(proposals, maximum, *, assign_uncertain=True):
+    eligible = {"OPENED", "UNCERTAIN"} if assign_uncertain else {"OPENED"}
+    opened = [p for p in proposals if p["state"] in eligible]
     # A private dummy for every row lets low/no evidence abstain.
     matrix=np.full((len(opened),maximum+len(opened)),-1.0)
     matrix[:,maximum:]=0.0
@@ -101,7 +102,7 @@ def constrain(proposals, maximum):
         p["value"]=c+1 if c<maximum and matrix[i,c]>0 else None
         p["confidence"]=min(float(matrix[i,c]),.79) if p["state"]=="UNCERTAIN" and p["value"] is not None else float(matrix[i,c]) if p["value"] is not None else 0.0
     for p in proposals:
-        if p["state"]=="UNOPENED":
+        if p["state"] not in eligible:
             p["value"],p["confidence"]=None,0.0
         raw=p["ensemble"]["candidates"]
         before=raw[0]["value"] if raw else None
@@ -109,6 +110,8 @@ def constrain(proposals, maximum):
         p["corrected"]=before!=p["value"] and p["state"] in ("OPENED","UNCERTAIN")
         p["correction_reason"]=("global_unique_number_assignment" if p["value"] is not None else
                                 "abstain_no_supported_unique_value") if p["corrected"] else None
+        if p["state"]=="UNCERTAIN" and not assign_uncertain:
+            p["correction_reason"]="abstain_requires_opened_confirmation"
         p["disputed"]=(p["state"]=="UNCERTAIN" or (p["state"]=="OPENED" and
                         (p["confidence"]<.65 or not p["ensemble"]["agreement"] or p["corrected"])))
     return proposals

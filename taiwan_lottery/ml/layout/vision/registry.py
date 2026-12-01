@@ -38,7 +38,12 @@ def engines():
         from .digit import DigitRecognizer
         factories += [("digit_ctc",lambda:DigitRecognizer(root,"ctc")),
                       ("digit_segmented",lambda:DigitRecognizer(root,"segmented"))]
-        if os.getenv("LAYOUT_OCR_BENCHMARK")=="1":
+        experiment=os.getenv("LAYOUT_OCR_EXPERIMENTAL_PARSEQ")=="1"
+        benchmark=os.getenv("LAYOUT_OCR_BENCHMARK")=="1"
+        if experiment or benchmark:
+            from .scene import SceneRecognizer
+            factories.append(("parseq",lambda:SceneRecognizer(root,"parseq",enabled=experiment)))
+        if benchmark:
             from .scene import SceneRecognizer
             factories += [(name.replace("-","_"),lambda name=name:SceneRecognizer(root,name))
                           for name in ("parseq-tiny","crnn")]
@@ -88,7 +93,7 @@ def engines():
             native=engine.name=="tesseract"
             package_name=("paddleocr" if name.startswith("paddle_") else
                           "transformers" if name.startswith("trocr_") else
-                          "torch" if name.startswith("digit_") or name in ("parseq_tiny","crnn") else
+                          "torch" if name.startswith("digit_") or name in ("parseq","parseq_tiny","crnn") else
                           "easyocr" if name=="easyocr" else "pytesseract")
             engine.readiness={
                 "package_installed":importlib.util.find_spec(package_name) is not None,

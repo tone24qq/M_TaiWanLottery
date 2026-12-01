@@ -1,7 +1,7 @@
 name: Layout OCR checks
 on:
   pull_request:
-    branches: [master]
+    branches: [master, work]
   push:
     branches: [work]
 permissions:

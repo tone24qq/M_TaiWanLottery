@@ -179,3 +179,73 @@ def test_calibration_rejects_stale_engine_version():
         "exact_accuracy":.99,"character_accuracy":.99,"brier":.01}}}
     fused=RecognitionConsensus(calibration).fuse([r],{"a":"a"},{})
     assert fused["weight_mode"]=="equal_family_prior_heuristic"
+
+
+@pytest.mark.parametrize("benchmark,experimental,expected", [
+    ("0", "0", None),
+    ("1", "0", "benchmark_only"),
+    ("0", "1", "experimental"),
+])
+def test_official_parseq_is_opt_in(monkeypatch, tmp_path, benchmark, experimental, expected):
+    from taiwan_lottery.ml.layout.vision import registry
+
+    monkeypatch.setenv("LAYOUT_OCR_MODEL_DIR", str(tmp_path))
+    monkeypatch.setenv("LAYOUT_OCR_BENCHMARK", benchmark)
+    monkeypatch.setenv("LAYOUT_OCR_EXPERIMENTAL_PARSEQ", experimental)
+    registry.reset()
+    try:
+        engines = {engine.name: engine for engine in registry.engines()}
+        assert "tesseract" in engines
+        if expected is None:
+            assert "parseq" not in engines
+        else:
+            engine = engines["parseq"]
+            assert engine.metadata()["runtime_policy"] == expected
+            assert engine.status == "model_missing"
+    finally:
+        registry.reset()
+
+
+def test_experimental_parseq_abstains_without_native_numeric_evidence(monkeypatch):
+    import torch
+    from taiwan_lottery.ml.layout.vision import scene
+
+    class Reader:
+        tokenizer = type("Tokenizer", (), {
+            "decode": staticmethod(lambda _: (["S"], [torch.tensor([.99])]))
+        })()
+
+        def __call__(self, image, max_length):
+            return torch.zeros(1, 2, 3)
+
+    engine = scene.SceneRecognizer.__new__(scene.SceneRecognizer)
+    engine.name = engine.model_name = "parseq"
+    engine.runtime_policy = "experimental"
+    engine.reader = Reader()
+    engine.transform = lambda _: torch.zeros(3, 32, 128)
+
+    def unintended_lattice(*args):
+        pytest.fail("a non-numeric native reading must abstain")
+
+    monkeypatch.setattr(scene, "digit_lattice", unintended_lattice)
+    assert engine.recognize({"rgb": cell()}, 40).candidates == []
+
+
+def test_intact_narrow_cover_is_distinct_from_revealed_ellipse():
+    import cv2
+    from taiwan_lottery.ml.layout.vision.preprocess import intact_elliptical_cover
+
+    board = np.full((80, 80, 3), 220, np.uint8)
+    cv2.ellipse(board, (40,40), (15,28), 0, 0, 360, (18,18,18), -1)
+    assert intact_elliptical_cover(board)
+    assert CellStateClassifier().classify(board[6:-6,6:-6], full_bgr=board)["state"] == "UNOPENED"
+    cv2.rectangle(board, (34,32), (48,52), (210,210,210), -1)
+    assert not intact_elliptical_cover(board)
+
+
+def test_uncertain_cell_cannot_take_confirmed_opened_cells_number():
+    cells = [proposal("UNCERTAIN", [(13,.99),(14,.20)]), proposal("OPENED", [(13,.80),(15,.55)])]
+    constrain(cells, 40, assign_uncertain=False)
+    assert [cell["value"] for cell in cells] == [None, 13]
+    assert cells[0]["ensemble"]["candidates"][0]["value"] == 13
+    assert cells[0]["correction_reason"] == "abstain_requires_opened_confirmation"
