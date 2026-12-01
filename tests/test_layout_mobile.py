@@ -61,3 +61,15 @@ def test_photo_first_mobile_flow(width):
         page.locator("#jointAssignment").evaluate("(e) => e.parentElement.open = true")
         page.locator("#trace").evaluate("(e) => e.parentElement.open = true")
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        expect(page.locator("#researchTop")).to_contain_text("Top-3")
+        expect(page.locator("#probabilityEvidence")).to_contain_text("正式機率：每個未知格均為 1/40")
+        frozen_url = page.url
+        page.reload(wait_until="networkidle")
+        expect(page.locator("#summary")).to_contain_text("凍結 Run #")
+        page.locator("#actualRow").fill("1")
+        page.locator("#actualCol").fill("1")
+        page.locator("#resolve").click()
+        expect(page.locator("#revealResult")).to_contain_text("研究 Top-3")
+        expect(page.locator("#resolve")).to_be_hidden()
+        assert page.url == frozen_url
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")

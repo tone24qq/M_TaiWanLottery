@@ -16,6 +16,7 @@ from taiwan_lottery.ml.layout.registry import CLASSES
 from taiwan_lottery.ml.layout.predictor import predict
 from taiwan_lottery.ml.layout.assignment import ranking
 from taiwan_lottery.ml.layout.research.model import research_output
+from taiwan_lottery.ml.layout.research.personal import personal_research
 from taiwan_lottery.ml.layout.calibration import Observation, probability_evidence
 from taiwan_lottery.ml.layout.manufacturing_prior import prior_for_board
 from taiwan_lottery.ml.layout.backtesting import metrics
@@ -83,7 +84,7 @@ async def add_history(body: HistoryRequest, db: AsyncSession=Depends(get_db)):
 
 
 async def real_observations(db, board):
-    if not board.physical_board_id:
+    if board.personal_test or not board.physical_board_id:
         return []
     # Select the first forecast for each physical board before filtering by
     # reveal fraction or outcome. Its later re-uploads cannot become holdouts.
@@ -107,6 +108,7 @@ async def real_observations(db, board):
         LayoutRun.rows == board.rows, LayoutRun.cols == board.cols,
         LayoutRun.request["manufacturing_source_key"].as_string() == board.manufacturing_source_key,
         LayoutRun.result["probability_policy_version"].as_string() == PROBABILITY_POLICY_VERSION,
+        LayoutRun.request["personal_test"].as_boolean().is_not(True),
         LayoutRun.request["unknown_count"].as_integer() == len(board.unknown),
     ).order_by(LayoutRun.frozen_at.desc(), LayoutRun.id.desc()).limit(500))).all()
     return [Observation(tuple(inputs["scores"]), inputs["positions"].index(actual), frozen, resolved)
@@ -144,6 +146,8 @@ def live_prediction(board, history, votes, observations):
         result["calibration_input"] = {"scores": result["raw_score_matrix"][target_index],
                                        "positions": result["cell_order"]}
         result.update(research_output(board, result))
+        if getattr(board, "personal_test", False):
+            result["personal_research"] = personal_research(board)
         result["board_summary"] = {"rows": board.rows, "cols": board.cols, "total_cells": len(board.cells),
                                    "opened": len(board.cells)-len(board.unknown), "unknown": len(board.unknown)}
     return result
@@ -222,6 +226,24 @@ async def resolve(run_id: int, body: Resolution, db: AsyncSession=Depends(get_db
                          "hit":bool(after["top1"])})
     record.outcome = {"actual":body.model_dump(),"votes":outcomes,
         "consensus":metrics(record.result["consensus"]["ranking"],actual)}
+    result = record.result
+    if result.get("probability_matrix") and result.get("number_order"):
+        target = result["number_order"].index(b.target)
+        exported = list(zip(result["cell_order"], result["probability_matrix"][target]))
+        formal = sorted(exported, key=lambda x: -x[1])
+        actual_p = next(p for cell,p in formal if (cell["row"],cell["col"]) == actual)
+        assigned = result["consensus"].get("target_assignment") or {}
+        record.outcome["formal"] = {
+            "probability": actual_p, "probability_status": result.get("probability_status"),
+            "evidence_level": result.get("evidence_level"),
+            "tied_cells": sum(p == actual_p for _,p in formal),
+            "ranking": (metrics([cell for cell,_ in formal],actual)
+                        if result.get("probability_status") != "uniform_baseline" else None),
+            "hungarian_hit": (assigned.get("row"),assigned.get("col")) == actual,
+        }
+    research = (result.get("personal_research") or {}).get("ranking") or result.get("research_ranking")
+    if research:
+        record.outcome["research"] = metrics(research,actual)
     record.resolved_at = datetime.now(timezone.utc)
     return record.outcome
 

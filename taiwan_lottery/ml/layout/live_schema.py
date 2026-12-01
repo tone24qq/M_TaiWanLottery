@@ -7,6 +7,7 @@ from .schema import EvaluationRequest, PredictionRequest
 
 
 class LivePredictionRequest(PredictionRequest):
+    personal_test: bool = False
     physical_board_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
     manufacturing_source_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 

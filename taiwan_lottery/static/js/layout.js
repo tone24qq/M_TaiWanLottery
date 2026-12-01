@@ -5,6 +5,11 @@
   let queuedPhoto = false;
   let builtDimensions = null, overlay = [];
   const coordinate = x => x ? 'R'+x.row+'C'+x.col : '—';
+  function showRemaining() {
+    const values = new Set(Array.from(el('grid').children, input => Number(input.value)));
+    const remaining = Array.from(el('grid').children, (_, i) => i+1).filter(n => !values.has(n));
+    el('remainingDraft').textContent = remaining.length ? '目前剩餘數字 '+remaining.join('、') : '';
+  }
   const dimensions = () => ({rows: Number(el('rows').value), cols: Number(el('cols').value)});
   function build(cells) {
     const {rows, cols} = dimensions();
@@ -18,13 +23,13 @@
     el('grid').style.gridTemplateColumns = 'repeat('+cols+', minmax(42px,1fr))';
     for (let i=0; i<rows*cols; i++) {
       const input = document.createElement('input');
-      input.type='number'; input.min=1; input.max=rows*cols;
+      input.type='number'; input.inputMode='numeric'; input.min=1; input.max=rows*cols;
       input.className='form-control px-1 text-center'; input.value=cells?.[i] ?? '';
       input.setAttribute('aria-label', 'R'+(Math.floor(i/cols)+1)+'C'+(i%cols+1));
-      input.addEventListener('input', () => {el('confirmed').checked=false;});
+      input.addEventListener('input', () => {el('confirmed').checked=false;showRemaining();});
       el('grid').append(input);
     }
-    el('confirmed').checked=false;
+    el('confirmed').checked=false;showRemaining();
   }
   const board = () => {
     const dims=dimensions();
@@ -58,7 +63,7 @@
     const file=el('photo').files[0]; if(!file) return;
     ocrResult=null;overlay=[];corners=[];runId=null;
     el('ocrReview').hidden=true;el('result').hidden=true;el('confirmed').checked=false;
-    el('grid').replaceChildren();builtDimensions=null;
+    el('grid').replaceChildren();builtDimensions=null;showRemaining();
     const url=URL.createObjectURL(file), next=new Image();
     next.onload=()=>{
       URL.revokeObjectURL(url);
@@ -99,6 +104,7 @@
     if (el('manualDimensions').checked) {data.append('rows',dims.rows);data.append('cols',dims.cols);}
     data.append('retain',el('retainOCR').checked);
     if(corners.length===4) data.append('corners',JSON.stringify(corners));
+    el('ocrStatus').textContent='正在辨識照片…';
     const result=await api('/recognize',data);
     if(el('photo').files[0]!==file) return;
     el('dimensionCandidates').replaceChildren();
@@ -120,7 +126,8 @@
     if(result.status!=='needs_confirmation') throw Error(result.reason || '請選擇表格四個外角');
     el('rows').value=result.rows;el('cols').value=result.cols;
     el('dimensionControls').open=true;
-    build(result.cells);ocrResult=result;renderOCR();
+    build(result.cells.map((value, i)=>result.proposals[i].disputed ? null : value));
+    ocrResult=result;renderOCR();
     result.proposals.forEach((p,index)=>el('grid').children[index].classList.toggle('bg-warning-subtle',p.disputed));
     el('ocrStatus').textContent='已辨識 '+result.rows+' × '+result.cols+'。請核對黃色爭議格；空白格須確認未刮。';
   }
@@ -139,16 +146,23 @@
       p.manualState === 'UNOPENED' && b.cells[index] !== null
     );
     if (conflicting) throw Error(coordinate(conflicting)+' 已確認未刮，請清除數字或修正狀態。');
-    const r=await api('/predict',{...b,target:Number(el('target').value),
+    const r=await api('/predict',{...b,target:Number(el('target').value),personal_test:true,
       physical_board_id:el('physicalBoardId').value.trim() || el('ocrSourceBoard').value.trim() || null,
       manufacturing_source_key:el('manufacturingSource').value.trim() || null});
+    showPrediction(r);
+    if (r.status==='ready') history.replaceState(null,'','?run='+r.run_id);
+  });
+  function showPrediction(r) {
     runId=r.run_id;el('result').hidden=false;
+    el('revealResult').textContent='';
+    el('actualRow').value='';el('actualCol').value='';
     el('ranking').replaceChildren();el('models').replaceChildren();
     el('trace').textContent=JSON.stringify(r,null,2);
-    el('researchPanel').hidden=true;
+    el('researchPanel').hidden=true;el('researchDisclaimer').hidden=true;
     el('researchRows').replaceChildren();
     for (const id of ['remaining','probabilityEvidence','jointAssignment','advocate']) el(id).textContent='';
     overlay=[];if(image) draw();
+    el('resolve').parentElement.classList.toggle('d-none',r.status!=='ready');
     if(r.status==='already_revealed') {el('summary').textContent='目標已揭露：'+coordinate(r);return;}
     const c=r.consensus, target=r.target_prediction;
     const bInfo=r.board_summary;
@@ -157,35 +171,38 @@
       : r.probability_status==='manufacturing_prior' && r.alpha>0 ? '製造先驗' : null;
     const baseline=percent(1/bInfo.unknown);
     el('summary').textContent=bInfo.rows+' × '+bInfo.cols+'（'+bInfo.total_cells+' 格），已開 '+bInfo.opened+
-      '、未開 '+bInfo.unknown+'。目標 '+r.target+'，均勻基準每格 '+baseline+'。分歧 '+percent(c.disagreement_level)+'。';
+      '、未開 '+bInfo.unknown+'。凍結 Run #'+r.run_id+'，目標 '+r.target+'，均勻基準每格 '+baseline+'。分歧 '+percent(c.disagreement_level)+'。';
     el('remaining').textContent='剩餘數字 '+r.number_order.join('、');
     el('probabilityEvidence').textContent='機率狀態 '+r.probability_status+'，證據 '+r.evidence_source+
       '（Level '+r.evidence_level+'）。製造盤 '+r.manufacturing_samples+'、fresh '+r.fresh_samples+
       '、真實 OOS '+r.real_oos_samples+'、α '+r.alpha.toFixed(3)+'。'+
       (r.calibration_method ? ' Log loss '+r.calibration_log_loss.toFixed(4)+'（基準 '+r.baseline_log_loss.toFixed(4)+
         '），Brier '+r.calibration_brier.toFixed(4)+'（基準 '+r.baseline_brier.toFixed(4)+'）。' : '');
-    if (r.research_ranking) {
+    if (r.probability_status==='uniform_baseline') {
+      el('probabilityEvidence').textContent+=' 正式機率：每個未知格均為 1/'+bInfo.unknown+'（'+baseline+'）。';
+    }
+    const personal=r.personal_research;
+    const research=personal?.ranking || r.research_ranking;
+    if (research) {
+      el('researchTop').textContent=[1,3,5].map(k=>'Top-'+k+' '+research.slice(0,k).map(coordinate).join('、')).join('｜');
+      el('researchAvailability').textContent=personal?.status==='ready' ? '' :
+        '此盤目前顯示原研究排序。數字關係模型需為 8×5、剩 10 格且已載入研究模型。';
       const formal = new Map(c.ranking.map(cell => [coordinate(cell), cell.probability]));
-      r.research_ranking.forEach((cell, index) => {
+      research.forEach((cell, index) => {
         const row = document.createElement('tr');
-        const drivers = Object.entries(cell.signals)
-          .filter(([name, value]) => Math.abs(value) > 1e-10 && r.research_model_weights[name] > 0)
-          .sort((a,b) => Math.abs(b[1]*r.research_model_weights[b[0]]) -
-                        Math.abs(a[1]*r.research_model_weights[a[0]]))
-          .slice(0,3)
-          .map(([name, value]) => name + (value > 0 ? ' ↑' : ' ↓'));
-        [index+1, coordinate(cell), percent(formal.get(coordinate(cell))),
-          cell.score.toFixed(5), drivers.join(' · ') || '平手'].forEach(value => {
+        [index+1, coordinate(cell), percent(formal.get(coordinate(cell))), cell.score.toFixed(5),
+          ...['whole_board','numeric_relation','remaining_set','global_assignment']
+            .map(key=>cell[key]?.toFixed(5) ?? '—')].forEach(value => {
           const col = document.createElement('td'); col.textContent=value; row.append(col);
         });
         el('researchRows').append(row);
       });
-      el('researchPanel').hidden=false;
+      el('researchPanel').hidden=false;el('researchDisclaimer').hidden=false;
     }
     el('jointAssignment').textContent='目標 Top‑1 '+coordinate(target.top1)+'，Hungarian '+coordinate(c.target_assignment)+
       (target.assignment_disagrees_with_top1 ? '（兩者位置不同）' : '')+'。'+
       c.assignment.map(x=>x.number+' → '+coordinate(x)).join('、');
-    if (ocrResult?.rows===bInfo.rows && ocrResult?.cols===bInfo.cols) {overlay=target.top3;if(image)draw();}
+    if (ocrResult?.rows===bInfo.rows && ocrResult?.cols===bInfo.cols) {overlay=research?.slice(0,3) || target.top3;if(image)draw();}
     [['Top 1',[target.top1]],['Top 3',target.top3],['Top 5',target.top5]].forEach(([label,items])=>{
       const group=document.createElement('div');group.className='w-100';
       const title=document.createElement('strong');title.textContent=label+' ';group.append(title);
@@ -202,7 +219,7 @@
     });
     const d=r.devils_advocate;
     el('advocate').textContent='支持 '+d.support_models+' / 反對 '+d.oppose_models+'；替代候選 '+coordinate(d.alternative)+'；風險 '+d.risk+'：'+d.reasons.join(', ');
-  });
+  }
   action('saveHistory',async()=>{
     if(!el('confirmed').checked) throw Error('請先確認完整表格');
     await api('/history',{...board(),source:el('source').value});
@@ -210,8 +227,25 @@
   action('resolve',async()=>{
     if(!runId) throw Error('請先預測');
     const r=await api('/runs/'+runId+'/resolve',{row:Number(el('actualRow').value),col:Number(el('actualCol').value)});
+    showOutcome(r);
     el('trace').textContent+='\nActual outcome:\n'+JSON.stringify(r,null,2);
   });
+  function showOutcome(r) {
+    el('resolve').parentElement.classList.add('d-none');
+    const hit = k => r.research[k] ? '命中' : '未命中';
+    el('revealResult').textContent='已記錄 '+coordinate(r.actual)+'。'+
+      (r.formal ? '正式機率 '+(r.formal.probability*100).toFixed(2)+'%；Hungarian '+(r.formal.hungarian_hit?'命中':'未命中')+'。' : '')+
+      (r.research ? '研究 Top-1 '+hit('top1')+'、Top-3 '+hit('top3')+'、Top-5 '+hit('top5')+
+        '；實際排名 '+r.research.actual_rank+'、MRR '+r.research.mrr.toFixed(4)+'。' : '');
+  }
+  const savedRun = new URLSearchParams(location.search).get('run');
+  if (savedRun && /^[0-9]+$/.test(savedRun)) {
+    api('/runs/'+savedRun).then(r=>{
+      if (r.result.status!=='ready' || !r.result.board_summary) throw Error('此 Run 無法顯示預測');
+      showPrediction({run_id:r.run_id,...r.result});
+      if (r.outcome) showOutcome(r.outcome);
+    }).catch(e=>{el('status').textContent=e.message;});
+  }
   function showEvaluation(r) {
     el('evaluation').textContent=JSON.stringify({status:r.status,aggregate:r.aggregate,
       individual_models:r.individual_models,probability_evaluation:r.probability_evaluation,discussion_gain:r.discussion_gain,
@@ -233,6 +267,18 @@
       ['OPENED','UNOPENED','UNCERTAIN'].forEach(value=>{const opt=document.createElement('option');opt.value=value;opt.textContent=value;select.append(opt);});
       select.value=p.manualState || p.state;select.onchange=()=>{p.manualState=select.value;el('confirmed').checked=false;};
       state.append(select);tr.append(state);
+      const edit=document.createElement('td'), field=document.createElement('input');
+      field.type='number';field.inputMode='numeric';field.min=1;field.max=ocrResult.rows*ocrResult.cols;
+      field.className='form-control form-control-sm';field.style.minWidth='4rem';
+      field.setAttribute('aria-label',coordinate(p)+' 人工校正數字');
+      const gridField=el('grid').children[index];
+      field.value=gridField.value;
+      field.oninput=()=>{
+        gridField.value=field.value;
+        gridField.dispatchEvent(new Event('input'));
+      };
+      gridField.oninput=()=>{field.value=gridField.value;};
+      edit.append(field);tr.append(edit);
       const values=[String(p.value ?? 'unknown')+' / '+p.confidence.toFixed(3),
         p.raw_engines.map(x=>x.engine+': '+(x.candidates.map(c=>c.value+' ('+c.score.toFixed(2)+')').join(' / ')||x.status)).join('; '),
         p.corrected ? p.correction_reason : '—'];

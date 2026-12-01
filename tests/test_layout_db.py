@@ -63,6 +63,16 @@ async def _scenario():
                             f"/api/v1/layout/runs/{forecast.json()['run_id']}/resolve", json={"row":1,"col":3}
                         )
                         assert resolution.status_code == 200, resolution.text
+                    personal = await c.post("/api/v1/layout/predict",
+                        json={**prediction_request("personal-board"),"personal_test":True})
+                    assert personal.status_code == 200, personal.text
+                    assert personal.json()["real_oos_samples"] == 0
+                    personal_run = personal.json()["run_id"]
+                    result = await c.post(f"/api/v1/layout/runs/{personal_run}/resolve",json={"row":1,"col":3})
+                    assert result.status_code == 200, result.text
+                    assert result.json()["formal"]["probability"] == pytest.approx(1/3)
+                    assert result.json()["formal"]["ranking"] is None
+                    assert result.json()["research"]["mrr"] > 0
                     next_board = await c.post("/api/v1/layout/predict", json=prediction_request("board-b"))
                     assert next_board.status_code == 200, next_board.text
                     assert next_board.json()["real_oos_samples"] == 1
