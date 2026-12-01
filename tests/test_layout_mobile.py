@@ -55,6 +55,9 @@ def test_photo_first_mobile_flow(width):
         page.locator("#predict").click()
         page.locator("#result").wait_for()
         assert "均勻基準每格 2.50%" in page.locator("#summary").text_content()
+        expect(page.locator("#researchPanel summary")).to_have_text("experimental_research_score")
+        page.locator("#researchPanel summary").click()
+        assert page.locator("#researchRows tr").count() == 40
         page.locator("#jointAssignment").evaluate("(e) => e.parentElement.open = true")
         page.locator("#trace").evaluate("(e) => e.parentElement.open = true")
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")

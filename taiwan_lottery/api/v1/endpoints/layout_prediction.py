@@ -15,6 +15,7 @@ from taiwan_lottery.ml.layout.live_schema import LivePredictionRequest, Evidence
 from taiwan_lottery.ml.layout.registry import CLASSES
 from taiwan_lottery.ml.layout.predictor import predict
 from taiwan_lottery.ml.layout.assignment import ranking
+from taiwan_lottery.ml.layout.research.model import research_output
 from taiwan_lottery.ml.layout.calibration import Observation, probability_evidence
 from taiwan_lottery.ml.layout.manufacturing_prior import prior_for_board
 from taiwan_lottery.ml.layout.backtesting import metrics
@@ -142,6 +143,7 @@ def live_prediction(board, history, votes, observations):
         result["probability_policy_version"] = PROBABILITY_POLICY_VERSION
         result["calibration_input"] = {"scores": result["raw_score_matrix"][target_index],
                                        "positions": result["cell_order"]}
+        result.update(research_output(board, result))
         result["board_summary"] = {"rows": board.rows, "cols": board.cols, "total_cells": len(board.cells),
                                    "opened": len(board.cells)-len(board.unknown), "unknown": len(board.unknown)}
     return result

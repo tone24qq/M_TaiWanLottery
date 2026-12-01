@@ -145,6 +145,8 @@
     runId=r.run_id;el('result').hidden=false;
     el('ranking').replaceChildren();el('models').replaceChildren();
     el('trace').textContent=JSON.stringify(r,null,2);
+    el('researchPanel').hidden=true;
+    el('researchRows').replaceChildren();
     for (const id of ['remaining','probabilityEvidence','jointAssignment','advocate']) el(id).textContent='';
     overlay=[];if(image) draw();
     if(r.status==='already_revealed') {el('summary').textContent='目標已揭露：'+coordinate(r);return;}
@@ -162,6 +164,24 @@
       '、真實 OOS '+r.real_oos_samples+'、α '+r.alpha.toFixed(3)+'。'+
       (r.calibration_method ? ' Log loss '+r.calibration_log_loss.toFixed(4)+'（基準 '+r.baseline_log_loss.toFixed(4)+
         '），Brier '+r.calibration_brier.toFixed(4)+'（基準 '+r.baseline_brier.toFixed(4)+'）。' : '');
+    if (r.research_ranking) {
+      const formal = new Map(c.ranking.map(cell => [coordinate(cell), cell.probability]));
+      r.research_ranking.forEach((cell, index) => {
+        const row = document.createElement('tr');
+        const drivers = Object.entries(cell.signals)
+          .filter(([name, value]) => Math.abs(value) > 1e-10 && r.research_model_weights[name] > 0)
+          .sort((a,b) => Math.abs(b[1]*r.research_model_weights[b[0]]) -
+                        Math.abs(a[1]*r.research_model_weights[a[0]]))
+          .slice(0,3)
+          .map(([name, value]) => name + (value > 0 ? ' ↑' : ' ↓'));
+        [index+1, coordinate(cell), percent(formal.get(coordinate(cell))),
+          cell.score.toFixed(5), drivers.join(' · ') || '平手'].forEach(value => {
+          const col = document.createElement('td'); col.textContent=value; row.append(col);
+        });
+        el('researchRows').append(row);
+      });
+      el('researchPanel').hidden=false;
+    }
     el('jointAssignment').textContent='目標 Top‑1 '+coordinate(target.top1)+'，Hungarian '+coordinate(c.target_assignment)+
       (target.assignment_disagrees_with_top1 ? '（兩者位置不同）' : '')+'。'+
       c.assignment.map(x=>x.number+' → '+coordinate(x)).join('、');
