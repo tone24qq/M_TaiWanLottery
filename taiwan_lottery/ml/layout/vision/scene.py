@@ -5,12 +5,13 @@ import json
 import os
 import sys
 import time
-from .base import BaseCellRecognizer
+from .base import BaseCellRecognizer, numeric
 from .engines import fuse_views,verify_cache
 
 REVISION="1902db043c029a7e03a3818c616c06600af574be"
 REPOSITORY="https://github.com/baudm/parseq"
 WEIGHTS={
+    "parseq":("parseq-bb5792a6.pt","bb5792a68e367476abca029cbf8699abc805f3d3dc7e57aae45c8ec4f7b7cd00"),
     "parseq-tiny":("parseq_tiny-e7a21b54.pt","e7a21b543c98e67414a584c93b1dbb71c26e9463ae4aaa391d54e833660a4711"),
     "crnn":("crnn-679d0e31.pt","679d0e315af22d813c6d5a86287ee5705a9a8dfe37378349359442b8b8953264")}
 
@@ -18,8 +19,10 @@ WEIGHTS={
 class SceneRecognizer(BaseCellRecognizer):
     family="scene_text"
 
-    def __init__(self,root,name):
+    def __init__(self,root,name,*,enabled=False):
         self.name=name.replace("-","_")
+        self.model_name=name
+        self.runtime_policy="experimental" if name=="parseq" and enabled else "benchmark_only"
         self.artifact_location=root/name
         location=self.artifact_location
         if not (location/"artifact.json").exists():
@@ -35,7 +38,8 @@ class SceneRecognizer(BaseCellRecognizer):
             return
         verify_cache(location)
         info=json.loads((location/"artifact.json").read_text())
-        if info.get("license")!="Apache-2.0" or info.get("revision")!=REVISION:
+        if (info.get("license")!="Apache-2.0" or info.get("revision")!=REVISION
+                or info.get("files",{}).get("weights.pt")!=WEIGHTS[name][1]):
             raise ValueError("Unverified scene-text provenance")
         source=root/"scene_text"/("parseq-"+REVISION)
         if not source.is_dir():
@@ -60,8 +64,8 @@ class SceneRecognizer(BaseCellRecognizer):
             transforms.ToTensor(),transforms.Normalize(.5,.5)])
         self.version=REVISION
         self.artifact_bytes=(location/"weights.pt").stat().st_size
-        self.status="benchmark_only"
-        self.reason="requires_independent_real_validation_before_runtime_promotion"
+        self.status="ready" if self.runtime_policy=="experimental" else "benchmark_only"
+        self.reason=None if self.status=="ready" else "requires_independent_real_validation_before_runtime_promotion"
 
     def recognize(self,views,maximum,top_k=5):
         import torch
@@ -73,12 +77,14 @@ class SceneRecognizer(BaseCellRecognizer):
             with torch.inference_mode():
                 probabilities=self.reader(x,max_length=3).softmax(-1)
             texts,scores=self.reader.tokenizer.decode(probabilities)
+            if self.runtime_policy=="experimental" and numeric(texts[0],maximum) is None:
+                continue
             candidates=digit_lattice(probabilities[0],self.reader.tokenizer,self.name=="crnn",top_k)
             candidates.insert(0,(texts[0],float(scores[0].mean())))
             readings.extend(candidates);names.extend([name]*len(candidates))
         result=fuse_views(self.name,readings,maximum,top_k,view_names=names,glyph_count=getattr(views,"glyph_count",None))
-        result.quality.update(runtime_policy="benchmark_only",model_version=REVISION,
-                              artifact_sha256=WEIGHTS["parseq-tiny" if self.name=="parseq_tiny" else "crnn"][1],
+        result.quality.update(runtime_policy=self.runtime_policy,model_version=REVISION,
+                              artifact_sha256=WEIGHTS[self.model_name][1],
                               inference_ms=(time.perf_counter()-started)*1000)
         return result
 

@@ -115,3 +115,21 @@ The original three photographs are private regression/test inputs, not training
 or model-selection validation. No scene recognizer is promoted into runtime from
 its accuracy on those images. Post-hoc best-single/pair/triple tables are descriptive,
 not validated deployment recommendations.
+
+## Official PARSeq base checkpoint (optional experimental backend)
+
+`python -m taiwan_lottery.ml.layout.vision.prepare parseq` prepares the
+author's PARSeq base checkpoint from release v1.0.0, using the same pinned
+Apache-2.0 source revision as PARSeq tiny above. The 95,392,675-byte checkpoint
+`parseq-bb5792a6.pt` has SHA-256
+`bb5792a68e367476abca029cbf8699abc805f3d3dc7e57aae45c8ec4f7b7cd00`.
+The optional scene stack and matching CPU TorchVision are required. Inference
+loads local verified weights with the CPU runtime and performs no downloads.
+
+Set `LAYOUT_OCR_EXPERIMENTAL_PARSEQ=1` before starting the service to include
+PARSeq in the existing OCR ensemble alongside Tesseract. Its runtime candidates
+require an in-range native numeric reading from the same crop view. As with
+the other engines, unopened cells skip recognition. With only
+`LAYOUT_OCR_BENCHMARK=1`, PARSeq remains excluded from runtime fusion. The
+four-board evaluation is descriptive and does not establish a deployment
+winner or a calibrated confidence threshold.

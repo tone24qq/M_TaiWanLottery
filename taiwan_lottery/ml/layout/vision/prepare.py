@@ -25,7 +25,7 @@ def prepare(name):
                   "files":hashes(location)}
         (location/"artifact.json").write_text(json.dumps(manifest,indent=2))
         return manifest
-    if name in ("parseq-tiny","crnn"):
+    if name in ("parseq","parseq-tiny","crnn"):
         from .scene import prepare_scene
         return prepare_scene(root,name)
     if name=="easyocr":
@@ -74,6 +74,6 @@ def prepare(name):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model",choices=["tesseract","easyocr","trocr-small","trocr-base","PP-OCRv6_medium_rec",
-                                       "PP-OCRv6_small_rec","en_PP-OCRv5_mobile_rec","parseq-tiny","crnn"])
+                                       "PP-OCRv6_small_rec","en_PP-OCRv5_mobile_rec","parseq","parseq-tiny","crnn"])
     args=parser.parse_args()
     print(json.dumps(prepare(args.model),indent=2))

@@ -179,3 +179,53 @@ def test_calibration_rejects_stale_engine_version():
         "exact_accuracy":.99,"character_accuracy":.99,"brier":.01}}}
     fused=RecognitionConsensus(calibration).fuse([r],{"a":"a"},{})
     assert fused["weight_mode"]=="equal_family_prior_heuristic"
+
+
+@pytest.mark.parametrize("benchmark,experimental,expected", [
+    ("0", "0", None),
+    ("1", "0", "benchmark_only"),
+    ("0", "1", "experimental"),
+])
+def test_official_parseq_is_opt_in(monkeypatch, tmp_path, benchmark, experimental, expected):
+    from taiwan_lottery.ml.layout.vision import registry
+
+    monkeypatch.setenv("LAYOUT_OCR_MODEL_DIR", str(tmp_path))
+    monkeypatch.setenv("LAYOUT_OCR_BENCHMARK", benchmark)
+    monkeypatch.setenv("LAYOUT_OCR_EXPERIMENTAL_PARSEQ", experimental)
+    registry.reset()
+    try:
+        engines = {engine.name: engine for engine in registry.engines()}
+        assert "tesseract" in engines
+        if expected is None:
+            assert "parseq" not in engines
+        else:
+            engine = engines["parseq"]
+            assert engine.metadata()["runtime_policy"] == expected
+            assert engine.status == "model_missing"
+    finally:
+        registry.reset()
+
+
+def test_experimental_parseq_abstains_without_native_numeric_evidence(monkeypatch):
+    import torch
+    from taiwan_lottery.ml.layout.vision import scene
+
+    class Reader:
+        tokenizer = type("Tokenizer", (), {
+            "decode": staticmethod(lambda _: (["S"], [torch.tensor([.99])]))
+        })()
+
+        def __call__(self, image, max_length):
+            return torch.zeros(1, 2, 3)
+
+    engine = scene.SceneRecognizer.__new__(scene.SceneRecognizer)
+    engine.name = engine.model_name = "parseq"
+    engine.runtime_policy = "experimental"
+    engine.reader = Reader()
+    engine.transform = lambda _: torch.zeros(3, 32, 128)
+
+    def unintended_lattice(*args):
+        pytest.fail("a non-numeric native reading must abstain")
+
+    monkeypatch.setattr(scene, "digit_lattice", unintended_lattice)
+    assert engine.recognize({"rgb": cell()}, 40).candidates == []
