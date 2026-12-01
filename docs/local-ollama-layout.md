@@ -34,3 +34,5 @@ $env:SCRAPER_ENABLED = "false"
 瀏覽器截圖與自動測試使用合成盤面和本機 Ollama mock。真實 Qwen 模型輸出、Windows AMD Radeon 760M 加速、16GB 下的耗時與大型實拍盤辨識，需在 Windows 主機以實際圖片核對。
 
 [桌面截圖](images/layout-1280.png) · [手機截圖](images/layout-390.png)
+
+需要重跑瀏覽器驗收時，可在獨立測試資料庫啟動 FastAPI，並設定 `OLLAMA_BASE_URL=http://127.0.0.1:11436`。另開終端機執行 `python -m uvicorn ollama_mock:app --app-dir tests/fixtures --host 127.0.0.1 --port 11436`，再把 `LAYOUT_BROWSER_URL` 設為測試 FastAPI 網址並執行 `python -m pytest -q tests/test_layout_mobile.py`。此測試需本機 PostgreSQL 測試資料庫已套用現有 migration，且已安裝 Playwright 和 Chromium。
