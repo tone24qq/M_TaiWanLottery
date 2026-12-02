@@ -58,7 +58,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
-    description="台灣彩券數據收集與 ML 預測系統",
+    description="本機盤面辨識、數字分析與歷史回測",
     lifespan=lifespan,
 )
 
@@ -74,7 +74,7 @@ app.include_router(api_router, prefix="/api/v1")
 
 # --- Page routes (Jinja2) ---
 
-@app.get("/", include_in_schema=False)
+@app.get("/dashboard", include_in_schema=False)
 async def dashboard(request: Request):
     return templates.TemplateResponse("dashboard.html", {"request": request})
 
@@ -97,3 +97,9 @@ async def predictions_page(request: Request):
 @app.get("/bingo", include_in_schema=False)
 async def bingo_page(request: Request):
     return templates.TemplateResponse("bingo.html", {"request": request})
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/layout", include_in_schema=False)
+async def layout_page(request: Request):
+    return templates.TemplateResponse(request=request, name="layout.html")
