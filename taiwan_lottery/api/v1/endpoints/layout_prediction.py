@@ -284,7 +284,7 @@ async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(No
             if baseline:
                 return await ollama_vision.recognize(data, rows, cols)
             return await ollama_stream.run(data,rows,cols,json.loads(corners) if corners else None,
-                                           settings.OLLAMA_OCR_LONG_EDGE,discard_progress)
+                                           None,discard_progress)
         except ollama_vision.VisionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         except ValueError as exc:
@@ -334,6 +334,6 @@ async def stream_recognition(file: UploadFile=File(...), rows: int | None=Form(N
     if len(data)>8*1024*1024:
         raise HTTPException(413,"照片超過 8 MiB。")
     return StreamingResponse(ollama_stream.events(data, rows, cols, points,
-                             long_edge or settings.OLLAMA_OCR_LONG_EDGE, baseline=baseline),
+                             long_edge, baseline=baseline),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})

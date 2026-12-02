@@ -1,5 +1,7 @@
 # 本機盤面辨識效能與驗收
 
+以下記錄前一版裁切與 schema 試跑。現行預設是 [原圖二維矩陣模式](ollama-cli-parity.md)。
+
 ## Windows 啟動
 
 沿用已下載的 `qwen3-vl:4b-instruct`、專案虛擬環境及 PostgreSQL 設定。在 Ollama 應用程式啟動後，從專案目錄執行：

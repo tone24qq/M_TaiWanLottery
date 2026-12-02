@@ -137,7 +137,7 @@ def test_compact_stream_and_precise_cell_counts(api, monkeypatch):
     photo=BytesIO()
     Image.new("RGB",(60,60)).save(photo,format="PNG")
     response=api.post("/api/v1/layout/recognize/stream",files={"file":("board.png",photo.getvalue())},
-                      data={"rows":2,"cols":3})
+                      data={"rows":2,"cols":3,"long_edge":640})
     events=[json.loads(line) for line in response.text.splitlines()]
     assert [x["completed"] for x in events if x["stage"]=="output"]==[0,1,2,5,6]
     result=events[-1]["result"]
@@ -218,3 +218,44 @@ def test_original_profile_stays_accessible_through_progress_route(api,monkeypatc
     events=[json.loads(line) for line in result.text.splitlines() if line]
     assert [x["stage"] for x in events]==["read","model","result"]
     assert events[-1]["result"]["unknown_count"]==6
+
+
+def test_default_wire_matches_one_shot_cli_and_preserves_original(api,monkeypatch):
+    from base64 import b64decode
+    from taiwan_lottery.ml.layout.ollama_matrix import matrix_prompt
+    from taiwan_lottery.ml.layout import ollama_stream
+
+    photo=BytesIO()
+    Image.new("RGB",(60,60)).save(photo,format="PNG")
+    def unexpected(*args):
+        raise AssertionError("Plain mode should preserve the uploaded bytes")
+    monkeypatch.setattr(ollama_stream,"prepare_board",unexpected)
+    def model(req):
+        assert req.url.path=="/api/generate"
+        body=json.loads(req.content)
+        assert body["stream"] is True and "format" not in body and "options" not in body
+        assert body["prompt"]==matrix_prompt(2,3)
+        assert b64decode(body["images"][0])==photo.getvalue()
+        chunks=['```json\n[[1,nu','ll,"?', '"], [4,', '5,6]]\n```']
+        frames=[{"response":s} for s in chunks]+[{"done":True}]
+        return httpx.Response(200,content="\n".join(map(json.dumps,frames)))
+    install_mock(monkeypatch,model)
+    form={"rows":2,"cols":3}
+    files={"file":("board.png",photo.getvalue(),"image/png")}
+    url="/api/v1/layout/recognize"
+    response=api.post(url+"/stream",files=files,data=form)
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert [x["completed"] for x in events if x["stage"]=="output"]==[0,1,2,4,6]
+    result=events[-1]["result"]
+    assert result["cells"]==[1,None,None,4,5,6]
+    assert result["unopened"]==[{"row":1,"col":2}]
+    assert result["review"][0]["col"]==3
+    assert result["performance"]["profile"]=="plain_original"
+    assert api.post(url,files=files,data=form).json()["cells"]==result["cells"]
+
+
+@pytest.mark.parametrize("text", ['[[1],[2,3]]','[["1",null]]','[[true,null]]','[[1,2]] trailing'])
+def test_plain_matrix_rejects_invalid_cells_or_shape(text):
+    from taiwan_lottery.ml.layout.ollama_matrix import parse_matrix
+    with pytest.raises(ValueError):
+        parse_matrix(text)

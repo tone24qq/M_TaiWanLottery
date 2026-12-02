@@ -123,7 +123,7 @@
     el(id).onclick = async () => {
       if(busy) return; busy=true; el(id).disabled=true; el('status').textContent='處理中…';
       const locked=(id==='predict' ? ['photo','rows','cols','target','confirmed'] :
-        id==='recognize' ? ['photo','rows','cols','manualDimensions','ocrLongEdge','ocrOriginal'] : []).map(el);
+        id==='recognize' ? ['photo','rows','cols','manualDimensions'] : []).map(el);
       locked.forEach(control=>control.disabled=true);
       try {await fn(); el('status').textContent='完成';}
       catch(e) {el('status').textContent=e.message;}
@@ -169,7 +169,7 @@
     }
   }
   el('photoCanvas').onclick=e=>{
-    if(!image || corners.length>=4) return;
+    if(backend!=='legacy' || !image || corners.length>=4) return;
     const box=e.target.getBoundingClientRect();
     corners.push([(e.clientX-box.left)*image.width/box.width,(e.clientY-box.top)*image.height/box.height]);draw();
     el('ocrStatus').textContent='已選 '+corners.length+' / 4 個外角。';
@@ -238,13 +238,11 @@
   });
   async function recognize(){
     const file=el('photo').files[0];if(!file) throw Error('請先選擇照片');
-    if(corners.length!==0 && corners.length!==4) throw Error('請選滿四個角或清除角點');
+    if(backend==='legacy' && corners.length!==0 && corners.length!==4) throw Error('請選滿四個角或清除角點');
     const dims=dimensions(), data=new FormData();data.append('file',file);
     if (el('manualDimensions').checked) {data.append('rows',dims.rows);data.append('cols',dims.cols);}
     data.append('retain',el('retainOCR').checked);
-    if(el('ocrLongEdge').value) data.append('long_edge',el('ocrLongEdge').value);
-    if(el('ocrOriginal').checked) data.append('baseline','true');
-    if(corners.length===4) data.append('corners',JSON.stringify(corners));
+    if(backend==='legacy' && corners.length===4) data.append('corners',JSON.stringify(corners));
     const started=performance.now();
     const streaming=backend==='ollama';
     el('ocrProgress').hidden=!streaming;
@@ -316,7 +314,7 @@
       const r=await api('/recognize/status');backend=r.backend;
       el('warmupOCR').hidden=backend!=='ollama';
       el('retainOCR').parentElement.hidden=backend!=='legacy';
-      el('ocrOriginal').parentElement.hidden=backend!=='ollama';
+      el('resetCorners').hidden=backend!=='legacy';
       el('modelStatus').textContent=r.backend==='legacy' ? '備用 OCR 模式' :
         r.model+' · '+(r.connected ? (r.installed ? (r.busy?'執行中':'已連線、模型已安裝') : '已連線、模型未安裝') : '未連線')+
         (r.detail ? '。'+r.detail : '');

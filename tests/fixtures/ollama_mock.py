@@ -41,3 +41,21 @@ def chat(body:dict):
                 await asyncio.sleep(delay/10)
         yield json.dumps({"done":True,"eval_count":80,"eval_duration":500_000_000,"load_duration":1})+"\n"
     return StreamingResponse(chunks(),media_type="application/x-ndjson")
+
+
+@app.post("/api/generate")
+def generate(body:dict):
+    assert body["model"]==MODEL and body["images"] and "format" not in body
+    matrix=[["?" if i==1 else i if i<=30 else None for i in range(r,r+8)]
+            for r in range(1,41,8)]
+    async def chunks():
+        delay=float(os.getenv("OLLAMA_MOCK_DELAY","0"))
+        if delay:
+            await asyncio.sleep(delay)
+        raw=json.dumps(matrix)
+        for i in range(0,len(raw),14):
+            yield json.dumps({"response":raw[i:i+14],"done":False})+"\n"
+            if delay:
+                await asyncio.sleep(delay/10)
+        yield json.dumps({"done":True,"eval_count":80,"eval_duration":500_000_000})+"\n"
+    return StreamingResponse(chunks(),media_type="application/x-ndjson")

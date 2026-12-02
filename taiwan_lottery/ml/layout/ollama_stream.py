@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 from taiwan_lottery.config import settings
 from .ollama_vision import Cell, Dimension, Transcription, VisionError, _inference, inspect_board
 from . import ollama_vision
+from .ollama_matrix import MatrixCounter, matrix_prompt, parse_matrix
 from .vision.board_image import decode_board, prepare_board
 
 
@@ -117,27 +118,46 @@ async def run(data, rows, cols, corners, long_edge, emit):
     start = perf_counter()
     async with _inference:
         await emit({"stage":"read"})
+        compact = long_edge is not None
+        points = None
         try:
-            image = await run_in_threadpool(decode_board, data)
-            read_ms = (perf_counter()-start)*1000
-            await emit({"stage":"prepare"})
-            encoded, rows, cols, points, stats = await run_in_threadpool(
-                prepare_board, image, rows, cols, corners, long_edge)
-            del image
+            if compact:
+                image = await run_in_threadpool(decode_board, data)
+                read_ms = (perf_counter()-start)*1000
+                await emit({"stage":"prepare"})
+                encoded, rows, cols, points, stats = await run_in_threadpool(
+                    prepare_board, image, rows, cols, corners, long_edge)
+                del image
+            else:
+                await run_in_threadpool(ollama_vision.verify_image, data)
+                read_ms = (perf_counter()-start)*1000
+                encoded = data
+                stats = {"prepare_ms":0,"encoded_bytes":len(data),"cropped":False,
+                         "dimension_source":"manual" if rows else "model","profile":"plain_original"}
         except (ValueError, TypeError, OSError, cv2.error, Image.DecompressionBombError) as exc:
             raise VisionError(422, "無法讀取照片或校正盤面。請檢查格式、解析度或四角。") from exc
         n = rows * cols if rows is not None else None
         await emit({"stage":"dimensions","rows":rows,"cols":cols,"total":n})
         await emit({"stage":"model","total":n})
-        initial = ("Output ONLY a JSON array with exactly %d integers, %d rows × %d columns. " % (n, rows, cols)
-                   if n else 'Output ONLY {"r":rows,"c":columns,"v":[integers]}. ')
-        prompt = (initial + "Original board row-major, top-left first. Each cell: visible integer, 0 covered, -1 unclear. "
-                  "Use compact JSON. Never infer, fill, reorder or deduplicate. Ignore labels outside the grid.")
-        payload = {"model":settings.OLLAMA_MODEL, "stream":True, "keep_alive":"30m", "options":options(n),
-                   "format":array_schema(n) if n else CompactBoard.model_json_schema(),
-                   "messages":[{"role":"user","content":prompt,"images":[b64encode(encoded).decode("ascii")]}]}
+        payload = {"model":settings.OLLAMA_MODEL,"stream":True,"keep_alive":"30m"}
+        if compact:
+            initial = ("Output ONLY a JSON array with exactly %d integers, %d rows × %d columns. " % (n, rows, cols)
+                       if n else 'Output ONLY {"r":rows,"c":columns,"v":[integers]}. ')
+            prompt = (initial + "Original board row-major, top-left first. Each cell: visible integer, 0 covered, -1 unclear. "
+                      "Use compact JSON. Never infer, fill, reorder or deduplicate. Ignore labels outside the grid.")
+            payload.update(options=options(n),format=array_schema(n) if n else CompactBoard.model_json_schema())
+            counter = CellCounter()
+        else:
+            prompt = matrix_prompt(rows,cols)
+            counter = MatrixCounter()
+        images = [b64encode(encoded).decode("ascii")]
+        if compact:
+            path = "/api/chat"
+            payload["messages"] = [{"role":"user","content":prompt,"images":images}]
+        else:
+            path = "/api/generate"
+            payload.update(prompt=prompt,images=images)
         del encoded
-        counter = CellCounter()
         chunks = []
         request_at = perf_counter()
         first = None
@@ -148,7 +168,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
         try:
             async with asyncio.timeout(settings.OLLAMA_TIMEOUT_SECONDS):
                 async with ollama_vision.client() as connection:
-                    async with connection.stream("POST","/api/chat",json=payload) as response:
+                    async with connection.stream("POST",path,json=payload) as response:
                         if response.status_code == 404:
                             raise VisionError(503,f"Ollama 找不到 {settings.OLLAMA_MODEL}，請以 ollama list 檢查。")
                         response.raise_for_status()
@@ -158,7 +178,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
                             record = json.loads(line)
                             if not isinstance(record, dict) or record.get("error"):
                                 raise ValueError("Unexpected stream frame")
-                            content = record.get("message",{}).get("content","")
+                            content = record.get("message",{}).get("content","") if compact else record.get("response","")
                             if content:
                                 if first is None:
                                     first = perf_counter()
@@ -167,7 +187,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
                                 if total_chars > 24_000:
                                     raise ValueError("Invalid response length")
                                 chunks.append(content)
-                                if output_total is None and len(header) < 256 and not counter.started:
+                                if compact and output_total is None and len(header) < 256 and not counter.started:
                                     header += content
                                     prefix = header.split("[",1)[0]
                                     axes = [re.search(r'"'+axis+r'"\s*:\s*(\d+)\s*,',prefix) for axis in ("r","c")]
@@ -186,7 +206,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
             if final is None:
                 raise ValueError("Incomplete stream")
         except (TimeoutError, httpx.TimeoutException) as exc:
-            raise VisionError(504,"Ollama 回應逾時。可先檢查 GPU 配置、調整解析度或延長逾時。") from exc
+            raise VisionError(504,"Ollama 回應逾時。請檢查 Ollama 配置或延長逾時。") from exc
         except httpx.ConnectError as exc:
             raise VisionError(503,"無法連線本機 Ollama。請啟動 Ollama 後重試。") from exc
         except (ValueError, AttributeError, httpx.HTTPError) as exc:
@@ -194,13 +214,14 @@ async def run(data, rows, cols, corners, long_edge, emit):
         await emit({"stage":"validate","total":n})
         validation_at = perf_counter()
         try:
-            result = parse_board("".join(chunks),rows,cols)
+            parser = parse_board if compact else parse_matrix
+            result = parser("".join(chunks),rows,cols)
             board = inspect_board(result)
         except (ValueError, TypeError) as exc:
             err = ("Ollama 已達輸出上限，未取得完整格網。" if final.get("done_reason")=="length"
                    else "盤面格式或格數不符。")
-            raise VisionError(502,err+" 請指定尺寸或調高解析度後重試。") from exc
-        perf = {"read_ms":read_ms, **stats, "runner_options":payload["options"], "validation_ms":(perf_counter()-validation_at)*1000,
+            raise VisionError(502,err+" 請確認列欄及照片後重試。") from exc
+        perf = {"read_ms":read_ms, **stats, "runner_options":payload.get("options",{}), "validation_ms":(perf_counter()-validation_at)*1000,
                 "first_token_ms":(first-request_at)*1000 if first is not None else None,
                 **{k:final.get(k) for k in METRICS}}
         perf["tokens_per_second"] = perf["eval_count"]*1e9/perf["eval_duration"] if (
