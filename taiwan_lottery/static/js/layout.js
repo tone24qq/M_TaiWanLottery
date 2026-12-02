@@ -122,7 +122,8 @@
   function action(id, fn) {
     el(id).onclick = async () => {
       if(busy) return; busy=true; el(id).disabled=true; el('status').textContent='處理中…';
-      const locked=id==='predict' ? ['photo','rows','cols','target','confirmed'].map(el) : [];
+      const locked=(id==='predict' ? ['photo','rows','cols','target','confirmed'] :
+        id==='recognize' ? ['photo','rows','cols','manualDimensions','ocrLongEdge'] : []).map(el);
       locked.forEach(control=>control.disabled=true);
       try {await fn(); el('status').textContent='完成';}
       catch(e) {el('status').textContent=e.message;}
@@ -174,21 +175,104 @@
     el('ocrStatus').textContent='已選 '+corners.length+' / 4 個外角。';
   };
   el('resetCorners').onclick=()=>{corners=[];if(image) draw();};
+  let controller=null;
+  const phases={read:'讀取照片',prepare:'裁切、透視及影像前處理',dimensions:'確認盤面尺寸',
+    model:'載入模型與分析照片 · 無法估計模型內部進度',output:'接收數字矩陣',
+    validate:'驗證數字與格子數量',render:'顯示盤面'};
+  function progress(event) {
+    if (event.stage==='heartbeat') return;
+    el('ocrPhase').textContent=phases[event.stage] || phases.model;
+    if (event.rows && event.cols) {
+      el('rows').value=event.rows;el('cols').value=event.cols;
+    }
+    if (event.total) el('ocrCellsDone').textContent=(event.completed ?? 0)+' / '+event.total+' 格';
+    else if (event.completed!==undefined) el('ocrCellsDone').textContent=event.completed+' 格 / 尺寸待確認';
+    if (event.stage==='output' && event.total) {
+      const fraction=Math.min(99,Math.floor(100*event.completed/event.total));
+      el('ocrBar').value=fraction;el('ocrPercent').textContent=fraction+'%（依輸出格數）';
+      if (event.completed>=5 && event.completed<event.total && event.output_seconds>=1) {
+        const eta=(event.total-event.completed)*event.output_seconds/event.completed;
+        el('ocrETA').textContent='剩餘約 '+Math.ceil(eta)+' 秒（僅輸出階段）';
+      }
+    } else {
+      el('ocrETA').textContent='';
+    }
+  }
+  async function processor(signal) {
+    try {
+      const r=await fetch('/api/v1/layout/recognize/processor',{signal});
+      if (r.ok) el('ocrProcessor').textContent='Ollama 配置 '+(await r.json()).mode;
+    } catch(e) { /* Processor sampling is optional and can be cancelled. */ }
+  }
+  async function readOCR(data,signal) {
+    const response=await fetch('/api/v1/layout/recognize/stream',{method:'POST',body:data,signal});
+    if (!response.ok) throw Error((await response.json()).detail);
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer='';
+    try {
+      for (;;) {
+        const {value,done}=await reader.read();
+        if (done) throw Error('串流中斷，未取得完整盤面。');
+        buffer+=value;
+        let end;
+        while ((end=buffer.indexOf('\n'))!==-1) {
+          const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
+          if (!line) continue;
+          const event=JSON.parse(line);
+          if (event.stage==='error') throw Error(event.detail);
+          if (event.stage==='result') return event.result;
+          progress(event);
+        }
+      }
+    } finally { await reader.cancel().catch(()=>{}); }
+  }
+  el('cancelOCR').onclick=()=>controller?.abort();
+  action('warmupOCR',async()=>{
+    el('ocrStatus').textContent='模型預熱中…';
+    try {
+      const r=await api('/recognize/warmup',{});
+      el('ocrStatus').textContent='預熱完成 · '+r.processor.mode;
+    } catch(e) {
+      el('ocrStatus').textContent=e.message;throw e;
+    } finally {refreshModel();}
+  });
   async function recognize(){
     const file=el('photo').files[0];if(!file) throw Error('請先選擇照片');
-    if(backend==='legacy' && corners.length!==0 && corners.length!==4) throw Error('請選滿四個角或清除角點');
+    if(corners.length!==0 && corners.length!==4) throw Error('請選滿四個角或清除角點');
     const dims=dimensions(), data=new FormData();data.append('file',file);
     if (el('manualDimensions').checked) {data.append('rows',dims.rows);data.append('cols',dims.cols);}
     data.append('retain',el('retainOCR').checked);
+    if(el('ocrLongEdge').value) data.append('long_edge',el('ocrLongEdge').value);
     if(corners.length===4) data.append('corners',JSON.stringify(corners));
     const started=performance.now();
-    const tick=()=>{el('ocrStatus').textContent='正在辨識照片 · '+((performance.now()-started)/1000).toFixed(1)+' 秒';};
+    const streaming=backend==='ollama';
+    el('ocrProgress').hidden=!streaming;
+    el('ocrBar').value=0;el('ocrPercent').textContent='0%';el('ocrCellsDone').textContent='';
+    el('ocrETA').textContent='';el('ocrProcessor').textContent='';
+    progress({stage:'read'});
+    el('ocrStatus').textContent='正在辨識照片…';
+    controller=new AbortController();
+    const signal=controller.signal;
+    el('cancelOCR').hidden=!streaming;
+    const tick=()=>{el('ocrElapsed').textContent=((performance.now()-started)/1000).toFixed(1)+' 秒';};
     tick();
     const timer=setInterval(tick,250);
+    const sample=streaming ? setInterval(()=>processor(signal),3000) : null;
+    if (streaming) processor(signal);
     let result;
-    try { result=await api('/recognize',data); }
-    catch(e) { el('ocrStatus').textContent=e.message; throw e; }
-    finally {clearInterval(timer);refreshModel();}
+    try {
+      result=streaming ? await readOCR(data,signal) : await api('/recognize',data);
+    } catch(e) {
+      const message=signal.aborted ? '辨識已取消' : e.message;
+      el('ocrStatus').textContent=message;
+      el('ocrPhase').textContent=message;
+      el('ocrETA').textContent='';
+      throw Error(message);
+    } finally {
+      clearInterval(timer);clearInterval(sample);
+      el('cancelOCR').hidden=true;controller=null;
+      refreshModel();
+    }
 
     if(el('photo').files[0]!==file) return;
     el('dimensionCandidates').replaceChildren();
@@ -211,12 +295,26 @@
     ocrResult=result;
     build(result.cells.map((value, i)=>result.proposals[i].disputed ? null : value), result.proposals);
     renderOCR();
-    el('ocrStatus').textContent='辨識完成 · '+(result.performance.whole_board_ms/1000).toFixed(1)+' 秒。請點選橘框格子確認。';
+    if (streaming) {
+      progress({stage:'render'});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      el('ocrBar').value=100;el('ocrPercent').textContent='100%';
+      el('ocrPhase').textContent='盤面已顯示';
+      const n=result.rows*result.cols;
+      el('ocrCellsDone').textContent=n+' / '+n+' 格';
+    }
+    const elapsed=performance.now()-started;
+    el('ocrElapsed').textContent=(elapsed/1000).toFixed(1)+' 秒';
+    el('ocrTiming').hidden=!streaming;
+    el('ocrTimingValues').textContent=JSON.stringify({...result.performance,browser_end_to_end_ms:elapsed},null,2);
+    el('ocrStatus').textContent='辨識完成 · '+(elapsed/1000).toFixed(1)+' 秒。請點選橘框格子確認。';
   }
   let backend='ollama';
   async function refreshModel() {
     try {
       const r=await api('/recognize/status');backend=r.backend;
+      el('warmupOCR').hidden=backend!=='ollama';
+      el('retainOCR').parentElement.hidden=backend!=='legacy';
       el('modelStatus').textContent=r.backend==='legacy' ? '備用 OCR 模式' :
         r.model+' · '+(r.connected ? (r.installed ? (r.busy?'執行中':'已連線、模型已安裝') : '已連線、模型未安裝') : '未連線')+
         (r.detail ? '。'+r.detail : '');

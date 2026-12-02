@@ -2,7 +2,7 @@
 
 import asyncio
 from base64 import b64encode
-from collections import Counter
+import numpy as np
 from io import BytesIO
 from ipaddress import ip_address
 import json
@@ -53,38 +53,40 @@ class VisionError(Exception):
 
 def inspect_board(board):
     n = len(board.cells)
-    counts = Counter(c.value for c in board.cells if c.state == "OPENED" and c.value is not None)
-    opened, hidden, review = [], [], []
-    proposals = []
-    for i, cell in enumerate(board.cells):
-        point = {"row": i // board.cols + 1, "col": i % board.cols + 1}
-        value = cell.value
-        reason = None
-        if cell.state == "UNCERTAIN" or (cell.state == "OPENED" and value is None):
-            reason = "需要確認數字或開格狀態"
-        elif cell.state == "UNOPENED":
-            if value is not None:
-                reason = "未開格必須為空"
-            else:
-                hidden.append(point)
-        elif not 1 <= value <= n:
-            reason = f"數字必須在 1–{n}"
-        elif counts[value] > 1:
-            reason = "已開數字重複"
-        else:
-            opened.append(value)
+    states = np.asarray([c.state for c in board.cells])
+    raw = [c.value for c in board.cells]
+    present = np.fromiter((x is not None for x in raw), dtype=bool, count=n)
+    # Use an out-of-range sentinel before NumPy conversion, including oversized JSON integers.
+    values = np.fromiter((0 if x is None else x if 1 <= x <= n else -1 for x in raw),
+                         dtype=np.int16, count=n)
+    open_mask = states == "OPENED"
+    hidden_mask = (states == "UNOPENED") & ~present
+    valid = open_mask & (values > 0)
+    histogram = np.bincount(values[valid], minlength=n+1)
+    duplicate = valid & (histogram[values.clip(min=0)] > 1)
+    accepted = valid & ~duplicate
+    reasons = np.select(
+        [(states == "UNCERTAIN") | (open_mask & ~present),
+         (states == "UNOPENED") & present, open_mask & (values < 0), duplicate],
+        ["需要確認數字或開格狀態","未開格必須為空",f"數字必須在 1–{n}","已開數字重複"],
+        default="")
+    rr, cc = np.divmod(np.arange(n),board.cols)
+    proposals, review, hidden = [], [], []
+    for r,c,cell,reason in zip(rr.tolist(),cc.tolist(),board.cells,reasons.tolist()):
+        point = {"row":r+1,"col":c+1}
         if reason:
-            review.append({**point, "reason": reason})
-        proposals.append({**point, "state": cell.state, "value": value, "disputed": bool(reason),
-                          "correction_reason": reason, "confidence": None, "raw_engines": [],
-                          "corrected": False})
-    remaining = sorted(set(range(1, n + 1)) - set(opened)) if not review else None
-    return {"opened_numbers": opened, "unopened": hidden, "review": review,
-            "opened_count": len(opened),
-            "unknown_count": len(hidden), "remaining_numbers": remaining,
-            "masked_fraction": len(hidden) / n, "proposals": proposals,
-            "cells": [c.value if c.state == "OPENED" and not p["disputed"] else None
-                      for c, p in zip(board.cells, proposals)]}
+            review.append({**point,"reason":reason})
+        elif cell.state == "UNOPENED":
+            hidden.append(point)
+        proposals.append({**point,"state":cell.state,"value":cell.value,"disputed":bool(reason),
+                          "correction_reason":reason or None,"confidence":None,"raw_engines":[],
+                          "corrected":False})
+    opened = values[accepted].tolist()
+    remaining = (np.flatnonzero(histogram[1:]==0)+1).tolist() if not review else None
+    return {"opened_numbers":opened,"unopened":hidden,"review":review,
+            "opened_count":len(opened),"unknown_count":int(hidden_mask.sum()),"remaining_numbers":remaining,
+            "masked_fraction":float(hidden_mask.mean()),"proposals":proposals,
+            "cells":[x if ok else None for x,ok in zip(raw,accepted.tolist())]}
 
 
 def client():
@@ -178,4 +180,6 @@ async def recognize(data, rows, cols):
         return {**inspect_board(result), "status": "needs_confirmation", "backend": "ollama",
                 "rows": result.rows, "cols": result.cols, "model": settings.OLLAMA_MODEL,
                 "performance": {"whole_board_ms": elapsed, "per_cell_ms": elapsed/len(result.cells),
-                                "rss_bytes": None}, "engines": [], "capture_id": None}
+                                "rss_bytes": None, **{k:response.get(k) for k in ("load_duration","prompt_eval_count",
+                                     "prompt_eval_duration","eval_count","eval_duration","total_duration")}},
+                "engines": [], "capture_id": None}

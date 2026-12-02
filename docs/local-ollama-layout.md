@@ -29,6 +29,8 @@ $env:SCRAPER_ENABLED = "false"
 
 若需使用原 OCR，將 `LAYOUT_OCR_BACKEND` 設為 `legacy` 並重啟。原有 Tesseract、EasyOCR、PaddleOCR、TrOCR、Digit CTC、Digit Segmented、PARSeq 及基準模型保持可選。Ollama 模式預設停用這些後端，並停用備用 OCR 的基準測試與訓練。
 
+解析度、GPU、串流進度與同圖效能比較請見 [OCR 效能驗收](ollama-ocr-performance.md)。
+
 ## 驗收範圍
 
 瀏覽器截圖與自動測試使用合成盤面和本機 Ollama mock。真實 Qwen 模型輸出、Windows AMD Radeon 760M 加速、16GB 下的耗時與大型實拍盤辨識，需在 Windows 主機以實際圖片核對。

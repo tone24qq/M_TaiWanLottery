@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "qwen3-vl:4b-instruct"
     OLLAMA_TIMEOUT_SECONDS: float = Field(default=240, gt=0, le=1800)
 
+    OLLAMA_NUM_CTX: int | None = Field(default=None, ge=1024, le=32768)
+    OLLAMA_NUM_BATCH: int | None = Field(default=None, ge=1, le=2048)
+    OLLAMA_NUM_THREAD: int | None = Field(default=None, ge=1, le=128)
+    OLLAMA_NUM_GPU: int | None = Field(default=None, ge=0, le=256)
+    OLLAMA_OCR_LONG_EDGE: Literal[640, 960, 1280, 1600] | None = None
+
     # Scraper
     SCRAPER_ENABLED: bool = True
     BINGO_SCRAPE_URL: str = "https://www.taiwanlottery.com/lotto/bingobingo/history.aspx"

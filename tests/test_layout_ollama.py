@@ -21,7 +21,7 @@ def api(monkeypatch):
 def upload(client, **form):
     buf = BytesIO()
     Image.new("RGB", (48, 48)).save(buf, format="PNG")
-    return client.post("/api/v1/layout/recognize", files={"file":("board.png",buf.getvalue(),"image/png")}, data=form)
+    return client.post("/api/v1/layout/recognize", files={"file":("board.png",buf.getvalue(),"image/png")}, data={"baseline":"true",**form})
 
 
 def install_mock(monkeypatch, handler):
@@ -120,3 +120,74 @@ def test_inference_is_serial_and_status_remains_available(monkeypatch):
             release.set()
             await first
     asyncio.run(exercise())
+
+
+def test_compact_stream_and_precise_cell_counts(api, monkeypatch):
+    from taiwan_lottery.ml.layout import ollama_stream
+    def model(req):
+        payload=json.loads(req.content)
+        assert payload["stream"] and payload["keep_alive"]=="30m"
+        assert payload["format"]["maxItems"]==6
+        assert payload["options"]["num_predict"] < 150
+        assert len(payload["messages"])==1
+        chunks = [dict(message={"content":x}) for x in ("[1,", "2,-", "1,0,0,", "6]")]
+        chunks += [dict(done=True,eval_count=30,eval_duration=1_000_000_000)]
+        return httpx.Response(200,content="\n".join(map(json.dumps,chunks)))
+    install_mock(monkeypatch,model)
+    photo=BytesIO()
+    Image.new("RGB",(60,60)).save(photo,format="PNG")
+    response=api.post("/api/v1/layout/recognize/stream",files={"file":("board.png",photo.getvalue())},
+                      data={"rows":2,"cols":3})
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert [x["completed"] for x in events if x["stage"]=="output"]==[0,1,2,5,6]
+    result=events[-1]["result"]
+    assert result["cells"] == [1,2,None,None,None,6]
+    assert result["review"][0]["col"]==3
+    assert result["performance"]["tokens_per_second"]==30
+    with pytest.raises(ValueError):
+        ollama_stream.parse_board('[1,"2",0]',1,3)
+    with pytest.raises(ValueError):
+        ollama_stream.parse_board('[1,2]',1,3)
+
+
+def test_cancelling_stream_releases_inference_and_closes_connection(monkeypatch):
+    from taiwan_lottery.ml.layout import ollama_stream
+
+    class PausedModel(httpx.AsyncByteStream):
+        def __init__(self):
+            self.closed = False
+
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield b""
+
+        async def aclose(self):
+            self.closed = True
+
+    model=PausedModel()
+    install_mock(monkeypatch,lambda req:httpx.Response(200,stream=model))
+    async def scenario():
+        photo=BytesIO()
+        Image.new("RGB",(60,60)).save(photo,format="PNG")
+        events=ollama_stream.events(photo.getvalue(),2,3,None,640)
+        while json.loads(await anext(events))["stage"]!="heartbeat":
+            pass
+        assert vision._inference.locked()
+        await events.aclose()
+        assert model.closed and not vision._inference.locked()
+    asyncio.run(scenario())
+
+
+def test_weak_geometry_retains_full_image(monkeypatch):
+    import numpy as np
+    from taiwan_lottery.ml.layout.vision import board_image
+
+    photo=np.zeros((400,600,3),dtype=np.uint8)
+    quad=np.float32([[20,20],[540,20],[540,350],[20,350]])
+    monkeypatch.setattr(board_image,"detect_grid",lambda *_:(quad,{"score":.35}))
+    *_,meta=board_image.prepare_board(photo,5,8,None,640)
+    assert not meta["cropped"]
+    assert meta["input_size"]==[600,400]
+    *_,meta=board_image.prepare_board(photo,5,8,quad,640)
+    assert meta["cropped"]
+    assert meta["input_size"][0] < 600

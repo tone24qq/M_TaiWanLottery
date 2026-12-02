@@ -183,3 +183,6 @@ details > summary { cursor: pointer; }
 .board-tile:disabled { opacity: 1; }
 dialog.card { width: min(320px, calc(100% - 32px)); color: #fff; }
 dialog::backdrop { background: rgb(0 0 0 / .72); }
+
+#ocrBar { height: .65rem; accent-color: #eab308; }
+#ocrTimingValues { white-space: pre-wrap; overflow-wrap: anywhere; }

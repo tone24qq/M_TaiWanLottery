@@ -5,6 +5,7 @@ import json
 from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,7 +23,7 @@ from taiwan_lottery.ml.layout.manufacturing_prior import prior_for_board
 from taiwan_lottery.ml.layout.backtesting import metrics
 from taiwan_lottery.ml.layout.evidence_evaluation import evaluate_evidence
 from taiwan_lottery.config import settings
-from taiwan_lottery.ml.layout import ollama_vision
+from taiwan_lottery.ml.layout import ollama_vision, ollama_stream
 
 router = APIRouter()
 # Serialize CPU training/RNG scopes inside each application process.
@@ -267,7 +268,8 @@ async def inspect_draft(body: ollama_vision.Draft):
 
 @router.post("/recognize")
 async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
-                            cols: int | None=Form(None), corners: str | None=Form(None), retain: bool=Form(False)):
+                            cols: int | None=Form(None), corners: str | None=Form(None), retain: bool=Form(False),
+                            baseline: bool=Form(False)):
     if (rows is not None or cols is not None) and (
         rows is None or cols is None or not (1 <= rows <= 100 and 1 <= cols <= 100 and rows*cols <= 400)
     ):
@@ -276,13 +278,62 @@ async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(No
     if len(data)>8*1024*1024:
         raise HTTPException(413,"Image exceeds 8 MiB")
     if settings.LAYOUT_OCR_BACKEND == "ollama":
+        async def discard_progress(_event):
+            pass
         try:
-            return await ollama_vision.recognize(data, rows, cols)
+            if baseline:
+                return await ollama_vision.recognize(data, rows, cols)
+            return await ollama_stream.run(data,rows,cols,json.loads(corners) if corners else None,
+                                           settings.OLLAMA_OCR_LONG_EDGE,discard_progress)
         except ollama_vision.VisionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422,"盤面四角格式不正確。") from exc
     from taiwan_lottery.ml.layout.ocr import recognize
     try:
         points = json.loads(corners) if corners else None
         return await run_in_threadpool(compute,recognize,data,rows,cols,points,retain)
     except (ValueError,TypeError,RuntimeError,OSError) as exc:
         raise HTTPException(422,str(exc))
+
+
+@router.get("/recognize/processor")
+async def ocr_processor():
+    if settings.LAYOUT_OCR_BACKEND != "ollama":
+        return {"mode":"legacy OCR"}
+    return await ollama_stream.report_processor()
+
+
+@router.post("/recognize/warmup")
+async def ocr_warmup():
+    if settings.LAYOUT_OCR_BACKEND != "ollama":
+        raise HTTPException(409,"預熱只適用於 Ollama 模式。")
+    try:
+        return await ollama_stream.warmup()
+    except ollama_vision.VisionError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/recognize/stream")
+async def stream_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
+                             cols: int | None=Form(None), corners: str | None=Form(None),
+                             long_edge: int | None=Form(None)):
+    if settings.LAYOUT_OCR_BACKEND != "ollama":
+        raise HTTPException(409,"串流辨識只適用於 Ollama 模式。")
+    if (rows is not None or cols is not None) and (
+        rows is None or cols is None or not (1 <= rows <= 100 and 1 <= cols <= 100 and rows*cols <= 400)
+    ):
+        raise HTTPException(422,"尺寸不正確，最多 400 格。")
+    if long_edge not in (None,640,960,1280,1600):
+        raise HTTPException(422,"長邊必須為 640、960、1280 或 1600。")
+    try:
+        points = json.loads(corners) if corners is not None else None
+    except ValueError as exc:
+        raise HTTPException(422,"盤面四角格式不正確。") from exc
+    data = await file.read(8*1024*1024+1)
+    if len(data)>8*1024*1024:
+        raise HTTPException(413,"照片超過 8 MiB。")
+    return StreamingResponse(ollama_stream.events(data, rows, cols, points,
+                             long_edge or settings.OLLAMA_OCR_LONG_EDGE),
+                             media_type="application/x-ndjson",
+                             headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})

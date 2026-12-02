@@ -31,8 +31,25 @@ def test_photo_first_mobile_flow(width):
         page.locator("#manualDimensions").uncheck()
         page.locator("#photo").set_input_files({"name":"grid.png","mimeType":"image/png","buffer":image.tobytes()})
         page.locator("#recognize").click()
+        if os.getenv("LAYOUT_BROWSER_DELAYED_MOCK"):
+            expect(page.locator("#ocrPhase")).to_contain_text("載入模型")
+            expect(page.locator("#ocrBar")).to_have_attribute("value","0")
+            if width == 390:
+                page.locator("#cancelOCR").click()
+                expect(page.locator("#ocrPhase")).to_have_text("辨識已取消")
+                expect(page.locator("#ocrBar")).not_to_have_attribute("value","100")
+                page.wait_for_function("""async () => !(await (await fetch('/api/v1/layout/recognize/status')).json()).busy""")
+                page.locator("#recognize").click()
+                page.wait_for_function("""() => {
+                    const value=document.querySelector('#ocrBar').value;
+                    return value>0 && value<100;
+                }""")
+                screenshot=os.getenv("LAYOUT_SCREENSHOT_DIR")
+                if screenshot:
+                    page.screenshot(path=f"{screenshot}/ocr-progress-mock.png")
         expect(page.locator(".board-tile")).to_have_count(40)
         expect(page.locator("#ocrStatus")).to_contain_text("辨識完成")
+        expect(page.locator("#ocrBar")).to_have_attribute("value","100")
         expect(page.locator("#boardCounts")).to_contain_text("待確認 1")
 
         page.locator("#target").fill("39")
