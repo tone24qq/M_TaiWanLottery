@@ -317,7 +317,7 @@ async def ocr_warmup():
 @router.post("/recognize/stream")
 async def stream_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
                              cols: int | None=Form(None), corners: str | None=Form(None),
-                             long_edge: int | None=Form(None)):
+                             long_edge: int | None=Form(None), baseline: bool=Form(False)):
     if settings.LAYOUT_OCR_BACKEND != "ollama":
         raise HTTPException(409,"串流辨識只適用於 Ollama 模式。")
     if (rows is not None or cols is not None) and (
@@ -334,6 +334,6 @@ async def stream_recognition(file: UploadFile=File(...), rows: int | None=Form(N
     if len(data)>8*1024*1024:
         raise HTTPException(413,"照片超過 8 MiB。")
     return StreamingResponse(ollama_stream.events(data, rows, cols, points,
-                             long_edge or settings.OLLAMA_OCR_LONG_EDGE),
+                             long_edge or settings.OLLAMA_OCR_LONG_EDGE, baseline=baseline),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})

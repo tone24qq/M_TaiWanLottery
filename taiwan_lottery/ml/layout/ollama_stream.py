@@ -218,13 +218,19 @@ async def run(data, rows, cols, corners, long_edge, emit):
         return outcome
 
 
-async def events(data, rows, cols, corners, long_edge):
+async def events(data, rows, cols, corners, long_edge, baseline=False):
     """Heartbeat detects disconnect even while Ollama is still loading."""
     queue = asyncio.Queue(maxsize=8)
 
     async def produce():
         try:
-            await run(data,rows,cols,corners,long_edge,queue.put)
+            if baseline:
+                await queue.put({"stage":"read"})
+                await queue.put({"stage":"model"})
+                result = await ollama_vision.recognize(data,rows,cols)
+                await queue.put({"stage":"result","result":result})
+            else:
+                await run(data,rows,cols,corners,long_edge,queue.put)
         except VisionError as exc:
             await queue.put({"stage":"error","status":exc.status,"detail":str(exc)})
         except Exception:

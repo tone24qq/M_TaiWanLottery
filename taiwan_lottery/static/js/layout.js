@@ -123,7 +123,7 @@
     el(id).onclick = async () => {
       if(busy) return; busy=true; el(id).disabled=true; el('status').textContent='處理中…';
       const locked=(id==='predict' ? ['photo','rows','cols','target','confirmed'] :
-        id==='recognize' ? ['photo','rows','cols','manualDimensions','ocrLongEdge'] : []).map(el);
+        id==='recognize' ? ['photo','rows','cols','manualDimensions','ocrLongEdge','ocrOriginal'] : []).map(el);
       locked.forEach(control=>control.disabled=true);
       try {await fn(); el('status').textContent='完成';}
       catch(e) {el('status').textContent=e.message;}
@@ -243,6 +243,7 @@
     if (el('manualDimensions').checked) {data.append('rows',dims.rows);data.append('cols',dims.cols);}
     data.append('retain',el('retainOCR').checked);
     if(el('ocrLongEdge').value) data.append('long_edge',el('ocrLongEdge').value);
+    if(el('ocrOriginal').checked) data.append('baseline','true');
     if(corners.length===4) data.append('corners',JSON.stringify(corners));
     const started=performance.now();
     const streaming=backend==='ollama';
@@ -315,6 +316,7 @@
       const r=await api('/recognize/status');backend=r.backend;
       el('warmupOCR').hidden=backend!=='ollama';
       el('retainOCR').parentElement.hidden=backend!=='legacy';
+      el('ocrOriginal').parentElement.hidden=backend!=='ollama';
       el('modelStatus').textContent=r.backend==='legacy' ? '備用 OCR 模式' :
         r.model+' · '+(r.connected ? (r.installed ? (r.busy?'執行中':'已連線、模型已安裝') : '已連線、模型未安裝') : '未連線')+
         (r.detail ? '。'+r.detail : '');

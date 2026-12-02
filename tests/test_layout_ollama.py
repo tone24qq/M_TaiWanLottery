@@ -202,3 +202,19 @@ def test_resolution_environment_override(monkeypatch):
     monkeypatch.setenv("OLLAMA_OCR_LONG_EDGE","641")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_original_profile_stays_accessible_through_progress_route(api,monkeypatch):
+    def model(req):
+        data=json.loads(req.content)
+        assert not data["stream"]
+        return httpx.Response(200,json={"message":{"content":json.dumps(
+            shaped([("UNOPENED",None)]*6))}})
+    install_mock(monkeypatch,model)
+    photo=BytesIO()
+    Image.new("RGB",(60,60)).save(photo,format="PNG")
+    result=api.post("/api/v1/layout/recognize/stream",files={"file":("board.png",photo.getvalue())},
+                    data={"rows":2,"cols":3,"baseline":"true"})
+    events=[json.loads(line) for line in result.text.splitlines() if line]
+    assert [x["stage"] for x in events]==["read","model","result"]
+    assert events[-1]["result"]["unknown_count"]==6
