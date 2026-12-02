@@ -36,6 +36,25 @@ def _normalize_number(match):
     return match[0][:-len(token)] + str(int(token))
 
 
+def _completed_cells(row_text):
+    values = []
+    rest = row_text[1:].lstrip()
+    while rest:
+        try:
+            value, end = _decoder.raw_decode(rest)
+        except (ValueError, RecursionError):
+            break
+        suffix = rest[end:].lstrip()
+        # A trailing digit could be part of a token cut off by the stream.
+        if not suffix or suffix[0] not in ",]":
+            break
+        values.append(value)
+        if suffix[0] == "]":
+            break
+        rest = suffix[1:].lstrip()
+    return values
+
+
 def _read_matrix(text):
     blocks = _fence.findall(text)
     if len(blocks) > 1:
@@ -49,7 +68,7 @@ def _read_matrix(text):
     except (ValueError, RecursionError) as exc:
         reason = str(exc)
 
-    # Recover only whole rows from the beginning of an incomplete outer array.
+    # Recover a source prefix at explicit row and cell boundaries.
     # Stop at the first syntax error; scanning ahead could move rows or cells.
     if not content.startswith("["):
         return None, reason
@@ -59,6 +78,8 @@ def _read_matrix(text):
         try:
             row, end = _decoder.raw_decode(rest)
         except (ValueError, RecursionError):
+            if cells := _completed_cells(rest):
+                prefix.append(cells)
             break
         prefix.append(row)
         rest = rest[end:].lstrip()

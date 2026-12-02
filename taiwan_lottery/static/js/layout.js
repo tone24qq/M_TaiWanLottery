@@ -125,7 +125,7 @@
       const locked=(id==='predict' ? ['photo','rows','cols','target','confirmed'] :
         id==='recognize' ? ['photo','rows','cols','manualDimensions','ocrPrompt'] : []).map(el);
       locked.forEach(control=>control.disabled=true);
-      try {const message=await fn(); el('status').textContent=message || '完成';}
+      try {const message=await fn(); el('status').textContent=typeof message==='string' ? message : '完成';}
       catch(e) {el('status').textContent=e.message;}
       finally {
         busy=false;el(id).disabled=false;

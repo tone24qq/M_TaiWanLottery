@@ -292,12 +292,15 @@ def test_8x5_size_mismatch_never_reflows_source_cells():
     assert shorter.diagnostics["source_matrix"] == rows[:7]
 
 
-def test_incomplete_matrix_recovers_only_complete_source_rows():
+def test_incomplete_matrix_recovers_only_delimited_source_cells():
     from taiwan_lottery.ml.layout.ollama_matrix import inspect_matrix
     result = inspect_matrix('```json\n[[1,2,3,4,5],[6,',8,5)
     assert result.diagnostics["actual"]["partial"]
-    assert result.diagnostics["source_matrix"] == [[1,2,3,4,5]]
+    assert result.diagnostics["source_matrix"] == [[1,2,3,4,5],[6]]
     assert len(result.unresolved_positions)==40
+    first_row_only = inspect_matrix('[[1,2,3',8,5)
+    assert first_row_only.diagnostics["source_matrix"] == [[1,2]]
+    assert len(first_row_only.unresolved_positions)==40
 
 
 @pytest.mark.parametrize("raw,expected_status", [
