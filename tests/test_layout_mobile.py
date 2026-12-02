@@ -28,7 +28,12 @@ def test_photo_first_mobile_flow(width):
             page.locator("#create").click()
             expect(page.locator(".board-tile")).to_have_count(rows*cols)
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
-        page.locator("#manualDimensions").uncheck()
+        if width == 390:
+            page.locator("#rows").fill("5")
+            page.locator("#cols").fill("8")
+            page.locator("#manualDimensions").check()
+        else:
+            page.locator("#manualDimensions").uncheck()
         page.locator("#photo").set_input_files({"name":"grid.png","mimeType":"image/png","buffer":image.tobytes()})
         page.locator("#recognize").click()
         if os.getenv("LAYOUT_BROWSER_DELAYED_MOCK"):
