@@ -22,6 +22,12 @@
   <label class="form-check mt-2"><input id="retainOCR" class="form-check-input" type="checkbox">
     <span class="form-check-label">保留本次格子圖片供人工校正與本機訓練（不存 Git）</span></label>
   </details>
+  <details id="ocrPromptOptions" class="mt-2">
+    <summary>進階辨識設定</summary>
+    <label for="ocrPrompt" class="form-label mt-2">自訂辨識提示詞</label>
+    <textarea id="ocrPrompt" class="form-control" rows="4" maxlength="4000"
+      placeholder="留空使用預設提示詞。可貼上 Ollama CLI 使用的完整提示詞。"></textarea>
+  </details>
   <div class="d-flex flex-wrap gap-2 mt-2">
     <button id="recognize" class="btn btn-primary">AI 一鍵辨識</button>
     <button id="warmupOCR" class="btn btn-outline-secondary">預熱模型</button>
@@ -36,6 +42,18 @@
     </div>
   </section>
   <p id="ocrStatus" role="status" class="small mt-2 mb-0"></p>
+  <section id="ocrDiagnostics" class="mt-3" aria-label="辨識診斷" hidden>
+    <p id="ocrShape" class="mb-1"></p>
+    <ul id="ocrIssues" class="small mb-2"></ul>
+    <details id="ocrRawDetails">
+      <summary>AI 原始辨識輸出</summary>
+      <pre id="ocrRawOutput" class="small mt-2 text-wrap overflow-auto" style="max-height:24rem;overflow-wrap:anywhere"></pre>
+    </details>
+    <details id="ocrSourceDetails" hidden>
+      <summary>已解析原始矩陣（保留原列欄順序）</summary>
+      <pre id="ocrSourceMatrix" class="small mt-2 text-wrap overflow-auto" style="max-height:24rem;overflow-wrap:anywhere"></pre>
+    </details>
+  </section>
 </div>
 <details id="ocrReview" hidden class="mb-3">
 <summary>進階辨識校正</summary><p id="ocrPerformance" class="small"></p>

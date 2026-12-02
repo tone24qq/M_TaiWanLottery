@@ -254,8 +254,71 @@ def test_default_wire_matches_one_shot_cli_and_preserves_original(api,monkeypatc
     assert api.post(url,files=files,data=form).json()["cells"]==result["cells"]
 
 
-@pytest.mark.parametrize("text", ['[[1],[2,3]]','[["1",null]]','[[true,null]]','[[1,2]] trailing'])
+@pytest.mark.parametrize("text", ['[[1],[2,3]]','[["1.5",null]]','[[true,null]]','[[1,2]] trailing'])
 def test_plain_matrix_rejects_invalid_cells_or_shape(text):
     from taiwan_lottery.ml.layout.ollama_matrix import parse_matrix
     with pytest.raises(ValueError):
         parse_matrix(text)
+
+
+def test_matrix_accepts_markdown_numeric_strings_and_leading_zeroes():
+    from taiwan_lottery.ml.layout.ollama_matrix import inspect_matrix
+    raw = '辨識如下\n```json\n[["001","null",03,"?", " NULL "]]\n```'
+    result = inspect_matrix(raw,1,5)
+    assert not result.diagnostics["issues"]
+    assert result.diagnostics["raw_output"] == raw
+    assert [(c.state,c.value) for c in result.board.cells] == [
+        ("OPENED",1),("UNOPENED",None),("OPENED",3),("UNCERTAIN",None),("UNOPENED",None)]
+
+
+def test_8x5_size_mismatch_never_reflows_source_cells():
+    from taiwan_lottery.ml.layout.ollama_matrix import inspect_matrix
+    rows = [[None]*5 for _ in range(8)]
+    rows[1] = [1,2,3,4,5,6]
+    result = inspect_matrix(json.dumps(rows),8,5)
+    actual = result.diagnostics["actual"]
+    assert actual == {"rows":8,"cols":None,"row_lengths":[5,6,5,5,5,5,5,5],
+                      "cells":41,"partial":False}
+    assert result.diagnostics["source_matrix"] == rows
+    assert result.unresolved_positions == {(2,col) for col in range(1,6)}
+    assert all(c.state=="UNCERTAIN" for c in result.board.cells[5:10])
+    assert result.board.cells[10].state == "UNOPENED"
+    shorter = inspect_matrix(json.dumps(rows[:7]),8,5)
+    assert len(shorter.unresolved_positions)==40
+    assert shorter.diagnostics["source_matrix"] == rows[:7]
+
+
+def test_incomplete_matrix_recovers_only_complete_source_rows():
+    from taiwan_lottery.ml.layout.ollama_matrix import inspect_matrix
+    result = inspect_matrix('```json\n[[1,2,3,4,5],[6,',8,5)
+    assert result.diagnostics["actual"]["partial"]
+    assert result.diagnostics["source_matrix"] == [[1,2,3,4,5]]
+    assert len(result.unresolved_positions)==40
+
+
+@pytest.mark.parametrize("raw,expected_status", [
+    (json.dumps([[None]*5 for _ in range(8)]+[[30]*5]),"needs_correction"),
+    ("不是盤面資料","invalid_output"),
+])
+def test_8x5_stream_keeps_rejected_output_and_custom_prompt(api, monkeypatch, raw, expected_status):
+    custom = "請只描述照片裡的 8×5 盤面"
+    def model(req):
+        data = json.loads(req.content)
+        assert data["prompt"] == custom
+        assert "format" not in data
+        return httpx.Response(200,content="\n".join(map(json.dumps,[{"response":raw},{"done":True}])))
+    install_mock(monkeypatch,model)
+    image = BytesIO()
+    Image.new("RGB",(40,40)).save(image,format="PNG")
+    response = api.post("/api/v1/layout/recognize/stream",data={"rows":8,"cols":5,"prompt":custom},
+                        files={"file":("photo.png",image.getvalue())})
+    result = json.loads(response.text.splitlines()[-1])["result"]
+    assert result["status"] == expected_status
+    report = result["diagnostics"]
+    assert report["raw_output"] == raw
+    assert report["expected"] == {"rows":8,"cols":5,"cells":40}
+    assert report["issues"]
+    if expected_status == "needs_correction":
+        assert report["actual"]["cells"] == 45
+        assert len(result["proposals"]) == 40
+        assert all(c["state"]=="UNCERTAIN" for c in result["proposals"])

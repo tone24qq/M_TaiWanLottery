@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 from taiwan_lottery.config import settings
 from .ollama_vision import Cell, Dimension, Transcription, VisionError, _inference, inspect_board
 from . import ollama_vision
-from .ollama_matrix import MatrixCounter, matrix_prompt, parse_matrix
+from .ollama_matrix import MatrixCounter, inspect_matrix, matrix_prompt
 from .vision.board_image import decode_board, prepare_board
 
 
@@ -112,7 +112,7 @@ async def warmup():
     return {"status": "ready", "processor": await report_processor()}
 
 
-async def run(data, rows, cols, corners, long_edge, emit):
+async def run(data, rows, cols, corners, long_edge, emit, prompt_override=None):
     if _inference.locked():
         raise VisionError(409, "已有辨識工作執行中，請等候完成後重試。")
     start = perf_counter()
@@ -148,7 +148,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
             payload.update(options=options(n),format=array_schema(n) if n else CompactBoard.model_json_schema())
             counter = CellCounter()
         else:
-            prompt = matrix_prompt(rows,cols)
+            prompt = (prompt_override or "").strip() or matrix_prompt(rows,cols)
             counter = MatrixCounter()
         images = [b64encode(encoded).decode("ascii")]
         if compact:
@@ -165,6 +165,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
         header = ""
         output_total = n
         final = None
+        stream_issue = None
         try:
             async with asyncio.timeout(settings.OLLAMA_TIMEOUT_SECONDS):
                 async with ollama_vision.client() as connection:
@@ -206,31 +207,55 @@ async def run(data, rows, cols, corners, long_edge, emit):
             if final is None:
                 raise ValueError("Incomplete stream")
         except (TimeoutError, httpx.TimeoutException) as exc:
-            raise VisionError(504,"Ollama 回應逾時。請檢查 Ollama 配置或延長逾時。") from exc
+            stream_issue = "Ollama 回應逾時。請檢查 Ollama 配置或延長逾時。"
+            if compact or not chunks:
+                raise VisionError(504,stream_issue) from exc
         except httpx.ConnectError as exc:
             raise VisionError(503,"無法連線本機 Ollama。請啟動 Ollama 後重試。") from exc
         except (ValueError, AttributeError, httpx.HTTPError) as exc:
-            raise VisionError(502,"Ollama 串流未完整輸出盤面。請確認尺寸後重試。") from exc
+            stream_issue = "Ollama 串流未完整輸出盤面。"
+            if compact or not chunks:
+                raise VisionError(502,stream_issue) from exc
         await emit({"stage":"validate","total":n})
         validation_at = perf_counter()
-        try:
-            parser = parse_board if compact else parse_matrix
-            result = parser("".join(chunks),rows,cols)
-            board = inspect_board(result)
-        except (ValueError, TypeError) as exc:
-            err = ("Ollama 已達輸出上限，未取得完整格網。" if final.get("done_reason")=="length"
-                   else "盤面格式或格數不符。")
-            raise VisionError(502,err+" 請確認列欄及照片後重試。") from exc
+        final = final or {}
+        raw = "".join(chunks)
+        diagnostics = None
+        if compact:
+            try:
+                result = parse_board(raw,rows,cols)
+            except (ValueError, TypeError) as exc:
+                raise VisionError(502,"盤面格式或格數不符。請確認列欄及照片後重試。") from exc
+        else:
+            inspected = inspect_matrix(raw,rows,cols)
+            diagnostics = inspected.diagnostics
+            result = inspected.board
+            if stream_issue:
+                diagnostics["issues"].insert(0,stream_issue)
+            elif final.get("done_reason") == "length" and diagnostics["issues"]:
+                diagnostics["issues"].insert(0,"Ollama 已達輸出上限。")
+        status = "invalid_output" if result is None else "needs_confirmation"
+        board = inspect_board(result) if result is not None else {}
+        if diagnostics is not None and result is not None:
+            if diagnostics["issues"]:
+                status = "needs_correction"
+            for proposal in board["proposals"]:
+                if (proposal["row"],proposal["col"]) in inspected.unresolved_positions:
+                    proposal["correction_reason"] = "原始輸出無法可靠對應此格，請對照原圖填寫。"
+            diagnostics["review"] = board["review"]
         perf = {"read_ms":read_ms, **stats, "runner_options":payload.get("options",{}), "validation_ms":(perf_counter()-validation_at)*1000,
                 "first_token_ms":(first-request_at)*1000 if first is not None else None,
                 **{k:final.get(k) for k in METRICS}}
         perf["tokens_per_second"] = perf["eval_count"]*1e9/perf["eval_duration"] if (
             perf["eval_count"] and perf["eval_duration"]) else None
         elapsed = (perf_counter()-start)*1000
-        perf.update(whole_board_ms=elapsed, per_cell_ms=elapsed/len(result.cells), rss_bytes=None)
-        outcome = {**board,"status":"needs_confirmation","backend":"ollama","model":settings.OLLAMA_MODEL,
-                   "rows":result.rows,"cols":result.cols,"performance":perf,"engines":[],"capture_id":None}
-        if points is not None:
+        perf.update(whole_board_ms=elapsed, per_cell_ms=elapsed/len(result.cells) if result else None, rss_bytes=None)
+        outcome = {**board,"status":status,"backend":"ollama","model":settings.OLLAMA_MODEL,
+                   "rows":result.rows if result else rows,"cols":result.cols if result else cols,
+                   "performance":perf,"engines":[],"capture_id":None}
+        if diagnostics is not None:
+            outcome["diagnostics"] = diagnostics
+        if points is not None and result is not None:
             rr,cc=np.indices((result.rows+1,result.cols+1),dtype=np.float32)
             lattice=np.stack((cc,rr),axis=-1).reshape(1,-1,2)
             src=np.float32([[0,0],[result.cols,0],[result.cols,result.rows],[0,result.rows]])
@@ -239,7 +264,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
         return outcome
 
 
-async def events(data, rows, cols, corners, long_edge, baseline=False):
+async def events(data, rows, cols, corners, long_edge, baseline=False, prompt_override=None):
     """Heartbeat detects disconnect even while Ollama is still loading."""
     queue = asyncio.Queue(maxsize=8)
 
@@ -251,7 +276,7 @@ async def events(data, rows, cols, corners, long_edge, baseline=False):
                 result = await ollama_vision.recognize(data,rows,cols)
                 await queue.put({"stage":"result","result":result})
             else:
-                await run(data,rows,cols,corners,long_edge,queue.put)
+                await run(data,rows,cols,corners,long_edge,queue.put,prompt_override)
         except VisionError as exc:
             await queue.put({"stage":"error","status":exc.status,"detail":str(exc)})
         except Exception:

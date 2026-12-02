@@ -269,7 +269,7 @@ async def inspect_draft(body: ollama_vision.Draft):
 @router.post("/recognize")
 async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
                             cols: int | None=Form(None), corners: str | None=Form(None), retain: bool=Form(False),
-                            baseline: bool=Form(False)):
+                            baseline: bool=Form(False), prompt: str | None=Form(None, max_length=4000)):
     if (rows is not None or cols is not None) and (
         rows is None or cols is None or not (1 <= rows <= 100 and 1 <= cols <= 100 and rows*cols <= 400)
     ):
@@ -284,7 +284,7 @@ async def image_recognition(file: UploadFile=File(...), rows: int | None=Form(No
             if baseline:
                 return await ollama_vision.recognize(data, rows, cols)
             return await ollama_stream.run(data,rows,cols,json.loads(corners) if corners else None,
-                                           None,discard_progress)
+                                           None,discard_progress,prompt)
         except ollama_vision.VisionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         except ValueError as exc:
@@ -317,7 +317,7 @@ async def ocr_warmup():
 @router.post("/recognize/stream")
 async def stream_recognition(file: UploadFile=File(...), rows: int | None=Form(None),
                              cols: int | None=Form(None), corners: str | None=Form(None),
-                             long_edge: int | None=Form(None), baseline: bool=Form(False)):
+                             long_edge: int | None=Form(None), baseline: bool=Form(False), prompt: str | None=Form(None, max_length=4000)):
     if settings.LAYOUT_OCR_BACKEND != "ollama":
         raise HTTPException(409,"串流辨識只適用於 Ollama 模式。")
     if (rows is not None or cols is not None) and (
@@ -334,6 +334,6 @@ async def stream_recognition(file: UploadFile=File(...), rows: int | None=Form(N
     if len(data)>8*1024*1024:
         raise HTTPException(413,"照片超過 8 MiB。")
     return StreamingResponse(ollama_stream.events(data, rows, cols, points,
-                             long_edge, baseline=baseline),
+                             long_edge, baseline=baseline, prompt_override=prompt),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})

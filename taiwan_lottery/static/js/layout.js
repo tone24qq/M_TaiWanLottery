@@ -123,9 +123,9 @@
     el(id).onclick = async () => {
       if(busy) return; busy=true; el(id).disabled=true; el('status').textContent='處理中…';
       const locked=(id==='predict' ? ['photo','rows','cols','target','confirmed'] :
-        id==='recognize' ? ['photo','rows','cols','manualDimensions'] : []).map(el);
+        id==='recognize' ? ['photo','rows','cols','manualDimensions','ocrPrompt'] : []).map(el);
       locked.forEach(control=>control.disabled=true);
-      try {await fn(); el('status').textContent='完成';}
+      try {const message=await fn(); el('status').textContent=message || '完成';}
       catch(e) {el('status').textContent=e.message;}
       finally {
         busy=false;el(id).disabled=false;
@@ -139,7 +139,7 @@
   });
   el('photo').onchange=()=>{
     const file=el('photo').files[0]; if(!file) return;
-    ocrResult=null;overlay=[];corners=[];runId=null;
+    ocrResult=null;overlay=[];corners=[];runId=null;showDiagnostics(null);
     el('ocrReview').hidden=true;el('result').hidden=true;el('confirmed').checked=false;
     el('grid').replaceChildren();el('boardTiles').replaceChildren();builtDimensions=null;showRemaining();
     const url=URL.createObjectURL(file), next=new Image();
@@ -236,15 +236,43 @@
       el('ocrStatus').textContent=e.message;throw e;
     } finally {refreshModel();}
   });
+  function showDiagnostics(report) {
+    el('ocrDiagnostics').hidden=!report;
+    el('ocrShape').textContent='';
+    el('ocrIssues').replaceChildren();
+    el('ocrRawOutput').textContent=report?.raw_output ?? '';
+    el('ocrSourceMatrix').textContent='';
+    el('ocrSourceDetails').hidden=!report?.source_matrix;
+    el('ocrSourceDetails').open=false;
+    el('ocrRawDetails').open=Boolean(report?.issues.length);
+    if (!report) return;
+    const {expected,actual}=report;
+    const wanted=expected ? expected.rows+' 列 × '+expected.cols+' 欄，'+expected.cells+' 格' : '自動';
+    let observed='無法解析';
+    if (actual.rows!==null) {
+      const columns=actual.cols===null ?
+        '各列欄數 '+actual.row_lengths.map(n=>n ?? '非陣列').join('、') : actual.cols+' 欄';
+      observed=actual.rows+' 列 × '+columns+'，'+actual.cells+' 格'+(actual.partial ? '（僅已解析部分）' : '');
+    }
+    el('ocrShape').textContent='預期 '+wanted+'｜實際 '+observed;
+    for (const item of [...report.issues,...(report.review || []).map(cell=>coordinate(cell)+' '+cell.reason)]) {
+      const row=document.createElement('li');
+      row.textContent=item;el('ocrIssues').append(row);
+    }
+    if (report.source_matrix) el('ocrSourceMatrix').textContent=JSON.stringify(report.source_matrix,null,2);
+  }
   async function recognize(){
     const file=el('photo').files[0];if(!file) throw Error('請先選擇照片');
     if(backend==='legacy' && corners.length!==0 && corners.length!==4) throw Error('請選滿四個角或清除角點');
     const dims=dimensions(), data=new FormData();data.append('file',file);
     if (el('manualDimensions').checked) {data.append('rows',dims.rows);data.append('cols',dims.cols);}
     data.append('retain',el('retainOCR').checked);
+    if(backend==='ollama' && el('ocrPrompt').value.trim()) data.append('prompt',el('ocrPrompt').value.trim());
     if(backend==='legacy' && corners.length===4) data.append('corners',JSON.stringify(corners));
     const started=performance.now();
     const streaming=backend==='ollama';
+    showDiagnostics(null);
+    el('confirmed').checked=false;
     el('ocrProgress').hidden=!streaming;
     el('ocrBar').value=0;el('ocrPercent').textContent='0%';el('ocrCellsDone').textContent='';
     el('ocrETA').textContent='';el('ocrProcessor').textContent='';
@@ -274,6 +302,7 @@
     }
 
     if(el('photo').files[0]!==file) return;
+    showDiagnostics(result.diagnostics);
     el('dimensionCandidates').replaceChildren();
     if(result.status==='needs_dimension_confirmation') {
       el('ocrStatus').textContent='無法可靠辨識尺寸，請選擇候選或輸入列與欄。';
@@ -289,12 +318,21 @@
       });
       throw Error('請確認尺寸');
     }
-    if(result.status!=='needs_confirmation') throw Error(result.reason || '請選擇表格四個外角');
+    if(result.status==='invalid_output') {
+      ocrResult=null;builtDimensions=null;runId=null;
+      el('grid').replaceChildren();el('boardTiles').replaceChildren();
+      el('ocrReview').hidden=true;el('result').hidden=true;showRemaining();
+      el('ocrPhase').textContent='無法建立草稿';
+      el('ocrStatus').textContent='已保留 AI 原始輸出，請查看驗證原因。';
+      return el('ocrStatus').textContent;
+    }
+    const draft=result.status==='needs_correction';
+    if(!draft && result.status!=='needs_confirmation') throw Error(result.reason || '請選擇表格四個外角');
     el('rows').value=result.rows;el('cols').value=result.cols;
     ocrResult=result;
     build(result.cells.map((value, i)=>result.proposals[i].disputed ? null : value), result.proposals);
     renderOCR();
-    if (streaming) {
+    if (streaming && !draft) {
       progress({stage:'render'});
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       el('ocrBar').value=100;el('ocrPercent').textContent='100%';
@@ -306,6 +344,11 @@
     el('ocrElapsed').textContent=(elapsed/1000).toFixed(1)+' 秒';
     el('ocrTiming').hidden=!streaming;
     el('ocrTimingValues').textContent=JSON.stringify({...result.performance,browser_end_to_end_ms:elapsed},null,2);
+    if (draft) {
+      el('ocrPhase').textContent='待人工確認的草稿已顯示';
+      el('ocrStatus').textContent='輸出未通過驗證，已保留原始矩陣與人工確認草稿。請對照原圖核對。';
+      return el('ocrStatus').textContent;
+    }
     el('ocrStatus').textContent='辨識完成 · '+(elapsed/1000).toFixed(1)+' 秒。請點選橘框格子確認。';
   }
   let backend='ollama';
@@ -313,6 +356,7 @@
     try {
       const r=await api('/recognize/status');backend=r.backend;
       el('warmupOCR').hidden=backend!=='ollama';
+      el('ocrPromptOptions').hidden=backend!=='ollama';
       el('retainOCR').parentElement.hidden=backend!=='legacy';
       el('resetCorners').hidden=backend!=='legacy';
       el('modelStatus').textContent=r.backend==='legacy' ? '備用 OCR 模式' :

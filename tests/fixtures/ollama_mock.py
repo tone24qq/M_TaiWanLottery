@@ -48,6 +48,10 @@ def generate(body:dict):
     assert body["model"]==MODEL and body["images"] and "format" not in body
     matrix=[["?" if i==1 else i if i<=30 else None for i in range(r,r+8)]
             for r in range(1,41,8)]
+    if body["prompt"] == "8×5 草稿瀏覽器測試":
+        matrix = [[None]*5 for _ in range(8)]
+        matrix[0][0] = "01"
+        matrix[1] = ["<img src=x onerror=alert(1)>", None, None, None]
     async def chunks():
         delay=float(os.getenv("OLLAMA_MOCK_DELAY","0"))
         if delay:

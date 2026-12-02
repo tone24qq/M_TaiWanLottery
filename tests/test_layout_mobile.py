@@ -101,3 +101,40 @@ def test_photo_first_mobile_flow(width):
         expect(page.locator("#resolve")).to_be_hidden()
         if screenshots and width == 390:
             page.screenshot(path=f"{screenshots}/layout-{width}.png",full_page=True)
+
+
+def test_8x5_shows_source_and_editable_draft_without_completing():
+    url = os.getenv("LAYOUT_BROWSER_URL")
+    if not url:
+        pytest.skip("requires local server and Chromium")
+    import cv2
+    from playwright.sync_api import expect, sync_playwright
+
+    _, image = cv2.imencode(".png", grid_image(8,5,perspective=True))
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
+        page = browser.new_page(viewport={"width":390,"height":960},ignore_https_errors=True)
+        page.goto(url+"/",wait_until="domcontentloaded")
+        expect(page.locator("#modelStatus")).to_contain_text("模型已安裝")
+        page.locator("#rows").fill("8")
+        page.locator("#cols").fill("5")
+        page.locator("#ocrPromptOptions summary").click()
+        page.locator("#ocrPrompt").fill("8×5 草稿瀏覽器測試")
+        page.locator("#photo").set_input_files({"name":"8x5.png","mimeType":"image/png","buffer":image.tobytes()})
+        page.locator("#recognize").click()
+        expect(page.locator("#ocrStatus")).to_contain_text("已保留原始矩陣")
+        expect(page.locator("#ocrShape")).to_contain_text("8 列 × 5 欄，40 格")
+        expect(page.locator("#ocrShape")).to_contain_text("39 格")
+        expect(page.locator("#ocrRawOutput")).to_contain_text("<img src=x")
+        assert page.locator("#ocrRawOutput img").count()==0
+        expect(page.locator(".board-tile")).to_have_count(40)
+        expect(page.get_by_role("button",name="R1C1",exact=True)).to_contain_text("1")
+        expect(page.locator("#ocrBar")).not_to_have_attribute("value","100")
+        expect(page.locator("#confirmed")).not_to_be_checked()
+        page.locator("#confirmed").check()
+        page.locator("#target").fill("19")
+        page.locator("#predict").click()
+        expect(page.locator("#status")).to_contain_text("R2C1")
+        page.get_by_role("button",name="R2C1",exact=True).click()
+        expect(page.locator("#cellEditor")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
