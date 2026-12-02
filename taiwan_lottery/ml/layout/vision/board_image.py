@@ -48,7 +48,12 @@ def prepare_board(image, rows, cols, corners, long_edge=None):
         if quad is not None and geometry.get("score", 0) >= .55:
             points = ordered(quad / [sx, sy])
     n = rows * cols if rows is not None else None
-    limit = long_edge or (960 if n is not None and n <= 60 else 1280 if n is not None and n <= 100 else 1600)
+    if long_edge is not None:
+        limit = long_edge
+    elif points is None or n is None or n > 100:
+        limit = 1600
+    else:
+        limit = 960 if n <= 60 else 1280
     if points is not None:
         if not cv2.isContourConvex(points) or cv2.contourArea(points) < 100:
             raise ValueError("盤面四角無法形成有效矩形。")
