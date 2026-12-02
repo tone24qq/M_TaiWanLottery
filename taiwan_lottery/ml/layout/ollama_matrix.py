@@ -18,7 +18,7 @@ def matrix_prompt(rows=None, cols=None):
 
 # Match quoted JSON strings first, so leading-zero repair cannot touch their contents.
 _tokens = re.compile(r'"(?:[^"\\]|\\.)*"|(?<=[\[,])\s*(-?0[0-9]+)(?=\s*[,\]])')
-_fence = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)(```|\Z)", re.S | re.I)
+_fence = re.compile(r"```(?:json(?=[\s\[])|(?=\s*\[))\s*(.*?)(```|\Z)", re.S | re.I)
 def _invalid_constant(token):
     raise ValueError(f"不是 JSON 數值：{token}")
 

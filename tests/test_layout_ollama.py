@@ -261,9 +261,13 @@ def test_plain_matrix_rejects_invalid_cells_or_shape(text):
         parse_matrix(text)
 
 
-def test_matrix_accepts_markdown_numeric_strings_and_leading_zeroes():
+@pytest.mark.parametrize("wrapper", [
+    "辨識如下\n```json\n{}\n```",
+    "```json {} ```",
+])
+def test_matrix_accepts_markdown_numeric_strings_and_leading_zeroes(wrapper):
     from taiwan_lottery.ml.layout.ollama_matrix import inspect_matrix
-    raw = '辨識如下\n```json\n[["001","null",03,"?", " NULL "]]\n```'
+    raw = wrapper.format('[["001","null",03,"?", " NULL "]]')
     result = inspect_matrix(raw,1,5)
     assert not result.diagnostics["issues"]
     assert result.diagnostics["raw_output"] == raw
