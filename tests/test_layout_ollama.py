@@ -191,3 +191,14 @@ def test_weak_geometry_retains_full_image(monkeypatch):
     *_,meta=board_image.prepare_board(photo,5,8,quad,640)
     assert meta["cropped"]
     assert meta["input_size"][0] < 600
+
+
+def test_resolution_environment_override(monkeypatch):
+    from pydantic import ValidationError
+    from taiwan_lottery.config import Settings
+
+    monkeypatch.setenv("OLLAMA_OCR_LONG_EDGE","1280")
+    assert Settings().OLLAMA_OCR_LONG_EDGE==1280
+    monkeypatch.setenv("OLLAMA_OCR_LONG_EDGE","641")
+    with pytest.raises(ValidationError):
+        Settings()

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,11 +36,19 @@ class Settings(BaseSettings):
     OLLAMA_NUM_BATCH: int | None = Field(default=None, ge=1, le=2048)
     OLLAMA_NUM_THREAD: int | None = Field(default=None, ge=1, le=128)
     OLLAMA_NUM_GPU: int | None = Field(default=None, ge=0, le=256)
-    OLLAMA_OCR_LONG_EDGE: Literal[640, 960, 1280, 1600] | None = None
+    OLLAMA_OCR_LONG_EDGE: int | None = None
 
     # Scraper
     SCRAPER_ENABLED: bool = True
     BINGO_SCRAPE_URL: str = "https://www.taiwanlottery.com/lotto/bingobingo/history.aspx"
+
+
+    @field_validator("OLLAMA_OCR_LONG_EDGE")
+    @classmethod
+    def valid_ocr_resolution(cls, value):
+        if value not in (None,640,960,1280,1600):
+            raise ValueError("OCR long edge must be 640, 960, 1280 or 1600")
+        return value
 
 
 settings = Settings()

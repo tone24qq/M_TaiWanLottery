@@ -61,6 +61,9 @@ def accuracy(result, truth, rows, cols):
         return {}
     positives = np.array([isinstance(x,int) and x > 0 for x in truth])
     covered = np.array([x is None or x == 0 for x in truth])
+    true_numbers = {x for x in truth if isinstance(x,int) and x > 0}
+    raw_numbers = {p["value"] for p in result["proposals"] if p["state"]=="OPENED" and p["value"] is not None}
+    numbers_found = len(true_numbers & raw_numbers)
     if (result.get("rows"),result.get("cols")) != (rows,cols):
         correct = filled = 0
         position_score = None
@@ -73,6 +76,8 @@ def accuracy(result, truth, rows, cols):
         position_score = correct / int(positives.sum()) if positives.any() else None
         false_fill_rate = filled/int(covered.sum()) if covered.any() else None
     return {"visible_total":int(positives.sum()),"covered_total":int(covered.sum()),
+            "visible_numbers_found":numbers_found,
+            "number_recall":numbers_found/len(true_numbers) if true_numbers else None,
             "correct_number_and_position":correct,"position_accuracy":position_score,
             "covered_false_fill":filled if false_fill_rate is not None else None,
             "covered_false_fill_rate":false_fill_rate}

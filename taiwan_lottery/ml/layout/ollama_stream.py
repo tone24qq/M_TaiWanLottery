@@ -94,7 +94,8 @@ async def report_processor():
                 size, vram = model.get("size", 0), model.get("size_vram", 0)
                 if size > 0:
                     mode = "CPU" if vram == 0 else "GPU" if vram >= size else "CPU + GPU"
-                    return {"mode": mode, "model_bytes": size, "vram_bytes": vram}
+                    return {"mode":mode,"model_bytes":size,"vram_bytes":vram,
+                            "context_length":model.get("context_length")}
     except (VisionError, AttributeError, TypeError):
         pass
     return {"mode": "未知／模型尚未載入"}
@@ -199,7 +200,7 @@ async def run(data, rows, cols, corners, long_edge, emit):
             err = ("Ollama 已達輸出上限，未取得完整格網。" if final.get("done_reason")=="length"
                    else "盤面格式或格數不符。")
             raise VisionError(502,err+" 請指定尺寸或調高解析度後重試。") from exc
-        perf = {"read_ms":read_ms, **stats, "validation_ms":(perf_counter()-validation_at)*1000,
+        perf = {"read_ms":read_ms, **stats, "runner_options":payload["options"], "validation_ms":(perf_counter()-validation_at)*1000,
                 "first_token_ms":(first-request_at)*1000 if first is not None else None,
                 **{k:final.get(k) for k in METRICS}}
         perf["tokens_per_second"] = perf["eval_count"]*1e9/perf["eval_duration"] if (
